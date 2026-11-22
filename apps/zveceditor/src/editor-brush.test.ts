@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type Item, type ScreenPoint, type Section, type Stroke, type Viewport, createCamera } from "@eurekanvas/engine";
+import { DEFAULT_INK, type Item, type ScreenPoint, type Section, type Stroke, type Viewport, createCamera } from "@eurekanvas/engine";
 import { DEFAULT_BRUSH_WIDTH, Editor, MAX_BRUSH_WIDTH, MIN_BRUSH_WIDTH, wheelZoomFactor } from "./editor";
 
 const viewport: Viewport = { width: 1280, height: 720 };
@@ -336,34 +336,34 @@ describe("the elastic brush, after a tap on 1", () => {
   });
 });
 
-describe("the outline of the brush", () => {
-  it("is around the pointer, as wide as the brush, while the drawing key or the width key is held", () => {
+describe("the preview of the brush", () => {
+  it("is a disc as wide as the brush, of its ink, around the pointer, only while the drawing key is held", () => {
     const editor = new Editor(viewport);
     editor.setBrushWidth(20);
     editor.pointerMove(here);
-    expect(editor.brushOutline).toBeNull();
-    expect(editor.scene.brushOutline).toBeNull();
+    expect(editor.brush).toBeNull();
+    expect(editor.scene.brush).toBeNull();
     editor.setDrawKeyHeld(true);
-    expect(editor.scene.brushOutline).toEqual({ center: here, radius: 10 });
-    editor.setDrawKeyHeld(false);
-    expect(editor.brushOutline).toBeNull();
-    editor.setWidthKeyHeld(true);
-    expect(editor.brushOutline).toEqual({ center: here, radius: 10 });
+    expect(editor.scene.brush).toEqual({ center: here, radius: 10, ink: DEFAULT_INK });
     editor.pointerMove({ x: 400, y: 200 });
-    expect(editor.brushOutline?.center).toEqual({ x: 400, y: 200 });
+    expect(editor.brush?.center).toEqual({ x: 400, y: 200 });
+    editor.setDrawKeyHeld(false);
+    expect(editor.brush).toBeNull();
+    editor.setWidthKeyHeld(true); // out of the drawing mode, the width key alone does not show it: the wheel zooms
+    expect(editor.brush).toBeNull();
   });
 
   it("is not shown during a stroke, or with the pointer away", () => {
     const editor = new Editor(viewport);
     editor.setDrawKeyHeld(true);
-    expect(editor.brushOutline).toBeNull(); // the pointer has not come yet
+    expect(editor.brush).toBeNull(); // the pointer has not come yet
     editor.pointerMove(here);
-    expect(editor.brushOutline).not.toBeNull();
+    expect(editor.brush).not.toBeNull();
     editor.pointerDown(here, "primary");
-    expect(editor.brushOutline).toBeNull();
+    expect(editor.brush).toBeNull();
     editor.pointerUp();
-    expect(editor.brushOutline).not.toBeNull();
+    expect(editor.brush).not.toBeNull();
     editor.pointerLeft();
-    expect(editor.brushOutline).toBeNull();
+    expect(editor.brush).toBeNull();
   });
 });

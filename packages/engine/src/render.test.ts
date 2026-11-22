@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { type Point, type Viewport, createCamera } from "./camera";
+import { DEFAULT_INK, withInk, withPointInks, withTransform } from "./drawing";
 import { fromNumber } from "./dyadic";
-import { placedAlone, projectSection } from "./placement";
+import { placedAlone, placedSections, projectSection } from "./placement";
+import { createTransform } from "./transform";
 import { type SelectionOptions, selectDrawableSections } from "./render";
-import { type Stroke, StrokeRecorder, pointWorld } from "./stroke";
+import { type Section, type Stroke, StrokeRecorder, pointWorld } from "./stroke";
 import type { Camera } from "./camera";
 import { at } from "./test-utils";
 
@@ -22,7 +24,7 @@ function stroke(points: readonly (readonly [number, number])[], zLevel = 0, widt
 
 /** The sections of strokes drawn without any transform, chosen for drawing. */
 function select(strokes: readonly Stroke[], camera: Camera, viewport: Viewport, options?: SelectionOptions) {
-  return selectDrawableSections(strokes.flatMap((s) => s.sections.map(placedAlone)), camera, viewport, options);
+  return selectDrawableSections(strokes.flatMap((s) => s.sections.map((section) => placedAlone(section))), camera, viewport, options);
 }
 
 describe("selectDrawableSections", () => {
@@ -143,5 +145,63 @@ describe("selectDrawableSections", () => {
     expect(select(strokes, camera, viewport)).toEqual(once);
     expect(select([], camera, viewport)).toEqual([]);
     expect(select([{ sections: [] }], camera, viewport)).toEqual([]);
+  });
+});
+
+describe("the ink of placed sections", () => {
+  /** A stroke drawn over two levels: two sections. */
+  function twoLevels(): Stroke {
+    const recorder = new StrokeRecorder();
+    recorder.addPoint(pt(0, 0), 0, 2);
+    recorder.addPoint(pt(10, 0), 0, 2);
+    recorder.addPoint(pt(12, 0), 1, 2);
+    return recorder.stroke;
+  }
+  const red = { color: "#ff0000", opacity: 0.5 };
+
+  it("comes from the stroke, and the sections of a stroke share what stands for it", () => {
+    const a = withInk(twoLevels(), red);
+    const b = withTransform(twoLevels(), createTransform({ origin: pt(0, 0), angle: 90 }));
+    const sections = placedSections({ items: [a, b] });
+    expect(sections).toHaveLength(4);
+    expect(sections.map((placed) => placed.ink)).toEqual([red, red, DEFAULT_INK, DEFAULT_INK]);
+    [a, a, b, b].forEach((owner, i) => expect(sections[i]?.owner).toBe(owner));
+  });
+
+  it("is remembered with the section, and a new ink makes a new placed section", () => {
+    const a = withInk(twoLevels(), red);
+    const section = at(a.sections, 0);
+    expect(placedSections(a)[0]).toBe(placedAlone(section, red, a));
+    const blue = withInk(a, { color: "#0000ff", opacity: 1 });
+    expect(placedSections(blue)[0]).not.toBe(placedSections(a)[0]);
+    expect(placedSections(blue)[0]?.ink).toEqual({ color: "#0000ff", opacity: 1 });
+    expect(placedAlone(section)).toMatchObject({ ink: DEFAULT_INK, owner: section });
+    // the same section and ink in another stroke (a copy, say) is another placed section
+    const other = {};
+    expect(placedAlone(section, red, other).owner).toBe(other);
+    expect(placedAlone(section, red, a).owner).toBe(a);
+  });
+});
+
+describe("the inks of the points of placed sections", () => {
+  it("come with each section, when the ink changes along the stroke, and change the placed section", () => {
+    const recorder = new StrokeRecorder();
+    recorder.addPoint(pt(0, 0), 0, 2);
+    recorder.addPoint(pt(10, 0), 0, 2);
+    recorder.addPoint(pt(12, 0), 1, 2);
+    const stroke = recorder.stroke;
+    const [black, red] = [DEFAULT_INK, { color: "#ff0000", opacity: 1 }];
+    const graded = withPointInks(stroke, [[black, black], [black, red]]);
+    const sections = placedSections(graded);
+    expect(sections.map((placed) => placed.inks)).toEqual([[black, black], [black, red]]);
+    expect(sections[0]?.ink).toBe(black);
+    const turned = placedSections(withTransform(graded, createTransform({ origin: pt(0, 0), angle: 90 })));
+    expect(turned.map((placed) => placed.inks)).toEqual([[black, black], [black, red]]);
+    expect(placedSections(withInk(stroke, red)).map((placed) => placed.inks)).toEqual([undefined, undefined]);
+    // the same section, ink and owner with other inks: another placed section
+    const section = stroke.sections[0] as Section;
+    const inks = [black, red];
+    expect(placedAlone(section, black, graded, inks)).toBe(placedAlone(section, black, graded, inks));
+    expect(placedAlone(section, black, graded, [black, red])).not.toBe(placedAlone(section, black, graded, inks));
   });
 });

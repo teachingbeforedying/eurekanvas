@@ -15,15 +15,17 @@ import {
   type Turn,
   type Viewport,
   normalizeAngle,
+  screenToWorld,
   turnOf,
   turned,
   unturned,
   worldToScreen,
 } from "./camera";
-import { type Item, withTransform } from "./drawing";
+import { type Ink, type Item, mixInks, withTransform } from "./drawing";
 import { type Dyadic, add, compare, fromNumber, mul, neg, shift, sub, toNumber } from "./dyadic";
-import { type PlacedSection, type SectionProjection, backgroundWidth, placedSections, sectionExtent } from "./placement";
-import { type SelectionOptions, drawableProjection } from "./render";
+import type { PathCommand } from "./outline";
+import { type PlacedSection, type SectionProjection, backgroundWidth, localPointOf, placedSections, sectionExtent } from "./placement";
+import { type DrawableSection, type SelectionOptions, drawableProjection, selectDrawableSections } from "./render";
 import type { LocalPoint } from "./stroke";
 import { turnedExactly } from "./transform";
 
@@ -123,6 +125,64 @@ export function itemsAt(
     if (hit) hits.push(index);
   }
   return hits;
+}
+
+/** Whether a point is inside one of the contours of an outline cut to the screen, which are convex polygons. */
+function insideOutline(commands: readonly PathCommand[], p: ScreenPoint): boolean {
+  const contours: ScreenPoint[][] = [];
+  for (const command of commands) {
+    if (command.type === "M") contours.push([{ x: command.x, y: command.y }]);
+    else if (command.type === "L") contours[contours.length - 1]?.push({ x: command.x, y: command.y });
+  }
+  return contours.some((polygon) => {
+    let side = 0;
+    return polygon.every((a, i) => {
+      const b = polygon[(i + 1) % polygon.length] as ScreenPoint;
+      const cross = Math.sign((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x));
+      if (cross === 0) return true;
+      if (side === 0) side = cross;
+      return cross === side;
+    });
+  });
+}
+
+/**
+ * The ink of a section at its local point `q`, when its ink changes along it: on the capsule that covers `q` the
+ * most, mixed between the inks of its ends where `q` is along it.
+ */
+function inkNear(placed: PlacedSection, q: ScreenPoint): Ink {
+  const inks = placed.inks;
+  const points = placed.section.points;
+  if (inks === undefined) return placed.ink;
+  let best = { inside: Infinity, ink: placed.ink };
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1] as LocalPoint;
+    const b = points[i] as LocalPoint;
+    const [dx, dy] = [b.x - a.x, b.y - a.y];
+    const length2 = dx * dx + dy * dy;
+    const t = length2 === 0 ? 0 : Math.min(1, Math.max(0, ((q.x - a.x) * dx + (q.y - a.y) * dy) / length2));
+    const inside = Math.hypot(q.x - (a.x + dx * t), q.y - (a.y + dy * t)) - (a.width + (b.width - a.width) * t) / 2;
+    if (inside < best.inside) best = { inside, ink: mixInks(inks[i - 1] as Ink, inks[i] as Ink, t) };
+  }
+  return best.ink;
+}
+
+/**
+ * The ink of the topmost stroke drawn at `p` on the screen, backgrounds included; `null` on the bare page. What is
+ * drawn decides, as `selectDrawableSections` gives it: the edge of a section seen from very deep is where its outline
+ * cut to the screen puts it, exactly. Where the ink changes along a stroke, it is the one at `p`.
+ */
+export function inkAt(items: readonly Item[], camera: Camera, viewport: Viewport, p: ScreenPoint): Ink | null {
+  for (let index = items.length - 1; index >= 0; index--) {
+    const drawable = selectDrawableSections(placedSections(items[index] as Item), camera, viewport);
+    for (let i = drawable.length - 1; i >= 0; i--) {
+      const { placed, projection, outline } = drawable[i] as DrawableSection;
+      if (outline !== null ? insideOutline(outline, p) : projection !== null && sectionHit(placed, projection, p, 0, Infinity)) {
+        return placed.inks === undefined ? placed.ink : inkNear(placed, localPointOf(placed, screenToWorld(camera, viewport, p)));
+      }
+    }
+  }
+  return null;
 }
 
 /** The exact rectangle with these two opposite corners. */

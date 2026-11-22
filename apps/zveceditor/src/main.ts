@@ -1,7 +1,8 @@
 import { type Drawing, type ScreenPoint, type Viewport, drawingFromJSON, drawingToJSON, log2Scale } from "@eurekanvas/engine";
+import { colorName, describeInk } from "./ink";
 import { FabricRenderer } from "@eurekanvas/renderer-fabric";
-import { buttonChanges, describePen, drawingFileName, nextPen, parseStoredBrushWidth, parseStoredPen, stepPen } from "./controls";
-import { Editor, type Modifiers, type Pen, type SelectionReport } from "./editor";
+import { buttonChanges, describePen, drawingFileName, nextPen, parseStoredBrushWidth, parseStoredInk, parseStoredPen, parseStoredTint, stepPen } from "./controls";
+import { Editor, type InkKey, type Modifiers, type Pen, type SelectionReport } from "./editor";
 import { keepUnreadable, loadAutosave, saveAutosave } from "./storage";
 
 const canvas = document.getElementById("canvas") as HTMLCanvasElement | null;
@@ -49,6 +50,32 @@ function brushChanged(): void {
   } catch {
     // not remembered, that is all
   }
+}
+
+// The ink of the brush, and the general ink, are remembered the same way.
+const INK_STORAGE_KEY = "zveceditor.ink";
+const GENERAL_INK_STORAGE_KEY = "zveceditor.generalInk";
+try {
+  const [stored, storedGeneral] = [localStorage.getItem(INK_STORAGE_KEY), localStorage.getItem(GENERAL_INK_STORAGE_KEY)];
+  editor.setInk(parseStoredInk(stored), parseStoredTint(stored));
+  editor.setGeneralInk(parseStoredInk(storedGeneral), parseStoredTint(storedGeneral));
+} catch {
+  // not remembered: black
+}
+function remember(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // not remembered, that is all
+  }
+}
+function brushInkChanged(): void {
+  showMessage(`brush ink: ${describeInk(editor.ink)}`);
+  remember(INK_STORAGE_KEY, JSON.stringify({ ...editor.ink, ...editor.inkTint }));
+}
+function generalInkChanged(): void {
+  showMessage(`ink: ${describeInk(editor.generalInk)}`);
+  remember(GENERAL_INK_STORAGE_KEY, JSON.stringify({ ...editor.generalInk, ...editor.generalTint }));
 }
 
 // The page shows nothing but the drawing. A message appears at the bottom for a moment; a warning that
@@ -99,7 +126,7 @@ try {
 }
 
 function drawingText(): string {
-  return JSON.stringify(drawingToJSON({ items: editor.items, view: editor.camera }));
+  return JSON.stringify(drawingToJSON({ items: editor.items, view: editor.camera, background: editor.background }));
 }
 
 // The automatic save, in the browser: the drawing and its view come back when the page opens again. Nothing is
@@ -289,6 +316,7 @@ function updateHud(): void {
     `objects ${editor.items.length} · selected ${editor.selection.size} · strokes ${stats.strokes} · sections ${stats.sections} · points ${stats.points} · drawn sections ${renderer.drawnSections}`,
     describePen(editor.pen, editor.ropeNow),
     `brush: ${Number(editor.brushWidth.toFixed(1))} px   (hold ² and B, turn the wheel; tap 1 while drawing: for this stroke only)`,
+    `brush ink: ${describeInk(editor.ink)}   ink: ${describeInk(editor.generalInk)}   page: ${colorName(editor.background)}`,
     `automatic save in this browser: ${autosave}`,
     ``,
     `draw: hold ² (the key left of 1), then the left button; the strokes drawn while ² stays held make one object`,
@@ -304,6 +332,9 @@ function updateHud(): void {
     `mirror the selection: F+H (left and right)    F+V (top and bottom)    F + release Space: each object the right way and straight`,
     `mirror the view: F+Shift+H / F+Shift+V, or F+H / F+V with nothing selected    F + release Space: the right way and straight`,
     `copy, cut, paste: Ctrl+C, Ctrl+X, Ctrl+V    paste the last copy into the selected group: Ctrl+Alt+V`,
+    `ink: hold C (colours), X (hue), W (lightness) or V (opacity) and turn the wheel    tap C: take the ink under the pointer`,
+    `  with ² held: the ink of the brush (while drawing, the stroke goes on with the new ink); without: the general ink, given to the selection, or else to the object under the pointer`,
+    `  C + right button: give the general ink to the object under the pointer (on the bare page: to the page)    page: hold B, then C, X or W, and turn the wheel`,
     `undo: Ctrl+Z (while ² is held: the last stroke)  reset the view: 0    clear: K (Ctrl+Z brings it back)`,
     `save a file: Ctrl+S    open a file (adds to the drawing): Ctrl+O    show or hide this panel: H`,
   ].join("\n");
@@ -332,6 +363,7 @@ function syncButtons(buttons: number, p: ScreenPoint, time: number, modifiers: M
 
 canvas.addEventListener("pointerdown", (event) => {
   event.preventDefault();
+  if (inkKeyHeld()) inkKeyUsed = true; // a button pressed: releasing C is not a tap
   try {
     // keeps the events coming when the pointer leaves the window; it throws if the pointer is already gone
     canvas.setPointerCapture(event.pointerId);
@@ -383,8 +415,13 @@ canvas.addEventListener(
     // with Shift, browsers may turn the wheel into a sideways scroll
     const delta = event.shiftKey && event.deltaY === 0 ? event.deltaX : event.deltaY;
     const width = editor.brushWidth;
+    const { ink, generalInk, background } = editor;
+    if (inkKeyHeld()) inkKeyUsed = true; // the wheel turned: releasing C is not a tap
     editor.wheel(position(event), delta * unit, { shift: event.shiftKey });
     if (editor.brushWidth !== width) brushChanged();
+    if (editor.ink !== ink) brushInkChanged();
+    if (editor.generalInk !== generalInk) generalInkChanged();
+    if (editor.background !== background) showMessage(`page: ${colorName(editor.background)}`);
     changed();
     invalidate();
   },
@@ -398,6 +435,16 @@ let spaceDown = false;
 let aDown = false;
 let rDown = false;
 let fDown = false;
+
+// The keys of the ink, read by their place: C, X and V are at the same place on French and English keyboards, and
+// the key on the left of X (W on a French keyboard, Z on an English one) changes the lightness. A tap on C, with
+// nothing else during the press, is the pipette.
+const INK_KEY_CODES: Readonly<Record<string, InkKey>> = { KeyC: "color", KeyX: "hue", KeyV: "opacity", KeyZ: "lightness" };
+const inkKeysDown = new Set<string>();
+let inkKeyUsed = false;
+function inkKeyHeld(): boolean {
+  return inkKeysDown.size > 0;
+}
 
 /** The objects changed: save them and draw them again. */
 function edited(count: number): void {
@@ -415,6 +462,19 @@ window.addEventListener("keydown", (event) => {
   const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
   const ctrl = event.ctrlKey || event.metaKey;
   if (event.key.toLowerCase() === "a") aDown = true;
+  // anything else pressed while a key of the ink is held: releasing C is not a tap
+  if (!event.repeat && inkKeyHeld()) inkKeyUsed = true;
+  const inkKey = INK_KEY_CODES[event.code];
+  if (inkKey !== undefined && plain && !(fDown && inkKey === "opacity")) {
+    // (F + V mirrors from top to bottom)
+    if (!event.repeat) {
+      if (!inkKeyHeld()) inkKeyUsed = false;
+      inkKeysDown.add(event.code);
+      editor.setInkKeyHeld(inkKey, true);
+      invalidate(); // the disc of ink appears around the pointer
+    }
+    return;
+  }
   if (event.code === "Backquote") {
     // the drawing key, read by its place (² on a French keyboard, ` on an English one)
     event.preventDefault();
@@ -553,6 +613,15 @@ window.addEventListener("keydown", (event) => {
 
 window.addEventListener("keyup", (event) => {
   if (event.key.toLowerCase() === "a") aDown = false;
+  const inkKey = INK_KEY_CODES[event.code];
+  if (inkKey !== undefined && inkKeysDown.delete(event.code)) {
+    const picked = inkKey === "color" && !inkKeyUsed && inkKeysDown.size === 0 ? editor.pickInk() : null; // B may have come first
+    editor.setInkKeyHeld(inkKey, false);
+    if (picked === "brush") brushInkChanged();
+    if (picked === "general") generalInkChanged();
+    if (picked !== null) changed(); // a stroke may have been cut
+    invalidate();
+  }
   if (event.key === "Alt") event.preventDefault(); // Firefox opens its menu bar when Alt is released
   if (event.code === "Digit1") editor.setCraneKeyHeld(false);
   if (event.key.toLowerCase() === "b") {
@@ -599,6 +668,8 @@ window.addEventListener("blur", () => {
   editor.setMirrorKeyHeld(false);
   editor.setCraneKeyHeld(false);
   editor.setWidthKeyHeld(false);
+  for (const code of inkKeysDown) editor.setInkKeyHeld(INK_KEY_CODES[code] as InkKey, false);
+  inkKeysDown.clear();
   rDown = false;
   fDown = false;
   spaceDown = false;

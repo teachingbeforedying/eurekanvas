@@ -1,6 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { type Viewport, createCamera, zoomAt } from "./camera";
-import { type Drawing, type Item, drawingFromJSON, drawingToJSON, isGroup, itemStrokes, withTransform } from "./drawing";
+import {
+  DEFAULT_BACKGROUND,
+  DEFAULT_INK,
+  type Drawing,
+  type Item,
+  drawingFromJSON,
+  drawingToJSON,
+  inkOf,
+  isGroup,
+  itemStrokes,
+  mixInks,
+  sameInk,
+  withInk,
+  withPointInks,
+  withTransform,
+} from "./drawing";
 import { dyadic, fromNumber } from "./dyadic";
 import { type Stroke, StrokeRecorder, strokeToJSON } from "./stroke";
 import { createTransform } from "./transform";
@@ -126,6 +141,110 @@ describe("drawing JSON form", () => {
     expect(() => drawingFromJSON(json)).toThrow(SyntaxError);
   });
 
+  it("keeps the ink of a stroke, and writes none for a stroke without one", () => {
+    const red = withInk(small(1), { color: "#ff0000", opacity: 0.5 });
+    const hidden = withInk(small(2), { color: "transparent", opacity: 1 });
+    const drawing: Drawing = { items: [red, { items: [hidden, small(3)] }], view: createCamera() };
+    const json = JSON.parse(JSON.stringify(drawingToJSON(drawing)));
+    expect(drawingFromJSON(json)).toEqual(drawing);
+    expect(json.items[0]).toMatchObject({ format: "eurekanvas/stroke", color: "#ff0000", opacity: 0.5 });
+    expect(json.items[1].group[0]).toMatchObject({ color: "transparent", opacity: 1 });
+    expect("color" in json.items[1].group[1] || "opacity" in json.items[1].group[1]).toBe(false);
+    expect(inkOf(small())).toEqual(DEFAULT_INK);
+    expect(DEFAULT_INK).toEqual({ color: "#000000", opacity: 1 });
+  });
+
+  it("reads an ink with only one of its fields, in either case, and rejects one that does not match the format", () => {
+    const json = valid();
+    Object.assign(json.items[0] as object, { opacity: 0.25 });
+    expect(inkOf(drawingFromJSON(json).items[0] as Stroke)).toEqual({ color: "#000000", opacity: 0.25 });
+    Object.assign(json.items[0] as object, { opacity: undefined, color: "#00FF7f" });
+    expect(inkOf(drawingFromJSON(JSON.parse(JSON.stringify(json))).items[0] as Stroke)).toEqual({ color: "#00ff7f", opacity: 1 });
+    const colors = ["red", "#fff", "#00ff7g", "#ff00001", " #ff0000", "#ff0000 ", 0].map((color) => ({ color }));
+    for (const broken of [...colors, { opacity: -0.1 }, { opacity: 1.5 }, { opacity: "1" }]) {
+      const copy = valid();
+      Object.assign(copy.items[0] as object, broken);
+      expect(() => drawingFromJSON(copy)).toThrow(SyntaxError);
+    }
+    // a group has no ink: a colour there is an unknown field
+    const group = valid();
+    Object.assign(group.items[1] as object, { color: "red" });
+    expect(isGroup(drawingFromJSON(group).items[1] as Item)).toBe(true);
+  });
+
+  it("keeps the ink of each point of a stroke whose ink changes along it, as the list of the changes", () => {
+    const stroke = small(1); // two sections: 2 points, then 2 points (the junction, then the last one)
+    const [black, red, half] = [{ color: "#000000", opacity: 1 }, { color: "#ff0000", opacity: 1 }, { color: "#ff0000", opacity: 0.5 }];
+    const graded = withPointInks(stroke, [
+      [black, red],
+      [red, half],
+    ]);
+    const drawing: Drawing = { items: [graded], view: createCamera() };
+    const json = JSON.parse(JSON.stringify(drawingToJSON(drawing)));
+    expect(json.items[0]).toMatchObject({ color: "#000000", opacity: 1, inks: [[0, 1, "#ff0000", 1], [1, 1, "#ff0000", 0.5]] });
+    expect(drawingFromJSON(json)).toEqual(drawing);
+    // the same ink at every point is one ink
+    expect(withPointInks(stroke, [[red, red], [red, red]])).toEqual(withInk(stroke, red));
+    expect(withInk(graded, black).inks).toBeUndefined();
+  });
+
+  it("rejects changes of ink that do not match the format", () => {
+    const changes = (inks: unknown) => {
+      const json = valid();
+      Object.assign(json.items[0] as object, { color: "#000000", inks });
+      return () => drawingFromJSON(JSON.parse(JSON.stringify(json)));
+    };
+    expect(changes([[0, 1, "#ff0000", 1]])).not.toThrow();
+    expect(changes([])).not.toThrow();
+    for (const broken of [
+      "red",
+      [[0, 1, "#ff0000"]],
+      [[0, 1, "#ff0000", 1, "more"]],
+      [[0, 0, "#ff0000", 1]],
+      [[0, 1.5, "#ff0000", 1]],
+      [[0, 9, "#ff0000", 1]],
+      [[3, 0, "#ff0000", 1]],
+      [[-1, 0, "#ff0000", 1]],
+      [[0, 1, "red", 1]],
+      [[0, 1, "#ff0000", 2]],
+      [[1, 0, "#ff0000", 1], [0, 1, "#00ff00", 1]],
+      [[0, 1, "#ff0000", 1], [0, 1, "#00ff00", 1]],
+    ]) {
+      expect(changes(broken)).toThrow(SyntaxError);
+    }
+    // without a colour: black at first
+    const black = valid();
+    Object.assign(black.items[0] as object, { inks: [[0, 1, "#ff0000", 1]] });
+    expect((drawingFromJSON(black).items[0] as Stroke & { inks?: unknown }).inks).toEqual([
+      [{ color: "#000000", opacity: 1 }, { color: "#ff0000", opacity: 1 }],
+      [{ color: "#ff0000", opacity: 1 }, { color: "#ff0000", opacity: 1 }],
+    ]);
+    // read: the ink from each change on
+    const json = valid();
+    Object.assign(json.items[0] as object, { color: "#000000", inks: [[1, 0, "#FF0000", 0.5]] });
+    expect((drawingFromJSON(json).items[0] as Stroke & { inks?: unknown }).inks).toEqual([
+      [{ color: "#000000", opacity: 1 }, { color: "#000000", opacity: 1 }],
+      [{ color: "#ff0000", opacity: 0.5 }, { color: "#ff0000", opacity: 0.5 }],
+    ]);
+  });
+
+  it("keeps the colour of the page, and reads a drawing without one as white", () => {
+    const black: Drawing = { items: [small()], view: createCamera(), background: "#000000" };
+    const json = JSON.parse(JSON.stringify(drawingToJSON(black)));
+    expect(json.background).toBe("#000000");
+    expect(drawingFromJSON(json)).toEqual(black);
+    const plain = valid();
+    expect("background" in drawingToJSON(drawingFromJSON(plain))).toBe(false);
+    expect(drawingFromJSON(plain).background).toBeUndefined();
+    expect(DEFAULT_BACKGROUND).toBe("#ffffff");
+    Object.assign(plain, { background: "#AbCdEf" });
+    expect(drawingFromJSON(plain).background).toBe("#abcdef");
+    for (const background of ["transparent", "white", "#ffff", "#ff00001", "x#ff0000", 0]) {
+      Object.assign(plain, { background });
+      expect(() => drawingFromJSON(plain)).toThrow(SyntaxError);
+    }
+  });
+
   it("round-trips nested groups and a stroke 600 levels deep, exactly, through real JSON text", () => {
     const drawing = deep();
     expect(drawing.view.zLevel).toBeGreaterThan(590);
@@ -188,5 +307,28 @@ describe("drawing JSON form", () => {
     const json = valid();
     json.items.push({ group: [strokeToJSON(small()), { format: "eurekanvas/stroke", version: 7, sections: [] }] });
     expect(() => drawingFromJSON(json)).toThrow(/item 2\.1: .*version 7/);
+  });
+});
+
+describe("mixInks", () => {
+  it("mixes the colours and the opacities in a straight line", () => {
+    const [black, orange] = [{ color: "#000000", opacity: 1 }, { color: "#ffa500", opacity: 0.5 }];
+    expect(mixInks(black, orange, 0)).toBe(black);
+    expect(mixInks(black, orange, 1)).toBe(orange);
+    expect(mixInks(black, orange, -1)).toBe(black);
+    expect(mixInks(black, orange, 2)).toBe(orange);
+    expect(mixInks(black, orange, 0.5)).toEqual({ color: "#805300", opacity: 0.75 });
+    expect(mixInks({ color: "#ff0000", opacity: 1 }, { color: "#0000ff", opacity: 1 }, 0.5)).toEqual({ color: "#800080", opacity: 1 });
+  });
+
+  it("gives a transparent end the colour of the other one, with no opacity", () => {
+    const red = { color: "#ff0000", opacity: 1 };
+    const hidden = { color: "transparent", opacity: 1 };
+    expect(mixInks(hidden, red, 0.25)).toEqual({ color: "#ff0000", opacity: 0.25 });
+    expect(mixInks(red, hidden, 0.25)).toEqual({ color: "#ff0000", opacity: 0.75 });
+    expect(mixInks(hidden, hidden, 0.5)).toBe(hidden);
+    expect(sameInk(red, { color: "#ff0000", opacity: 1 })).toBe(true);
+    expect(sameInk(red, { color: "#ff0000", opacity: 0.9 })).toBe(false);
+    expect(sameInk(red, { color: "#ff0001", opacity: 1 })).toBe(false);
   });
 });

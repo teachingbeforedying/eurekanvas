@@ -1,8 +1,12 @@
 import {
   type Camera,
+  DEFAULT_BACKGROUND,
+  DEFAULT_INK,
   type Drawing,
   type Group,
+  type Ink,
   type Item,
+  type PlacedStroke,
   ORIGIN,
   type OrientedRectangle,
   type Part,
@@ -11,6 +15,7 @@ import {
   type RectangleMode,
   type Scene,
   type ScreenPoint,
+  type Section,
   type SelectionBand,
   type Stroke,
   type Transform,
@@ -21,7 +26,11 @@ import {
   createCamera,
   createTransform,
   followingView,
+  inkAt,
+  inkOf,
   insertedIn,
+  mixInks,
+  sameInk,
   isBackground,
   isGroup,
   itemBounds,
@@ -52,14 +61,18 @@ import {
   shortestAngle,
   turnedAround,
   uprightAngle,
+  withInk,
+  withPointInks,
   withTransform,
   worldOffset,
   worldToScreen,
   zoomAt,
 } from "@eurekanvas/engine";
+import { BLACK_INDEX, INK_COLORS, PAGE_COLORS, WHITE_INDEX, inkGap, lighter, moreOpaque, stepped, tintOf, turnedHue, type Tint } from "./ink";
 import { Rope } from "./rope";
 
-type BrushOutline = NonNullable<Scene["brushOutline"]>;
+type BrushPreview = NonNullable<Scene["brush"]>;
+type Swatch = NonNullable<Scene["swatch"]>;
 
 /** The same wheel step as the previous version of the engine: one notch (a `deltaY` of 100) is a factor of 1.2 or 0.8. */
 export const WHEEL_STEP = 1 / 500;
@@ -78,6 +91,72 @@ export const MAX_BRUSH_WIDTH = 128;
  */
 export const WIDTH_GLIDE_PIXELS = 30;
 export const WIDTH_GLIDE_PER_THICKNESS = 3;
+
+/**
+ * How many times longer than the thickness the ink glides after a notch of `C` or the pipette, for two inks as far
+ * apart as can be (see `inkGap`): from once for two close inks to this many times, so that a jump between two very
+ * different colours makes a long, gentle gradient.
+ */
+export const COLOR_GLIDE_STRETCH = 8;
+
+/** How far to the right of the pointer and below it the swatch of the ink is, in pixels: beside the arrow. */
+export const SWATCH_OFFSET = 20;
+
+/**
+ * The keys of the ink, held while the wheel turns: `C` goes through the colours, `X` turns the hue, `V` changes the
+ * opacity, `W` the lightness. In the drawing mode they change the brush; out of it, the general ink, and the selection
+ * or the object under the pointer. With `B` pressed first, `C`, `X` and `W` change the page.
+ */
+export type InkKey = "color" | "hue" | "opacity" | "lightness";
+
+/** Which key of the ink the wheel follows when several are held. */
+const INK_KEYS: readonly InkKey[] = ["color", "hue", "lightness", "opacity"];
+
+/** The stroke with this ink all along: a black, fully opaque one keeps none, since that is the ink without one. */
+function inked(stroke: PlacedStroke, ink: Ink): PlacedStroke {
+  if (ink.color !== DEFAULT_INK.color || ink.opacity !== DEFAULT_INK.opacity) return withInk(stroke, ink);
+  const { ink: _, inks: __, ...plain } = stroke;
+  return plain;
+}
+
+/** The stroke with the ink of each of its points (section by section); with a single ink when they are all the same. */
+function inkedAlong(stroke: PlacedStroke, inks: readonly (readonly Ink[])[]): PlacedStroke {
+  const first = inks[0]?.[0] ?? inkOf(stroke);
+  return inks.some((section) => section.some((ink) => !sameInk(ink, first))) ? withPointInks(stroke, inks) : inked(stroke, first);
+}
+
+/** What a key of the ink does to an ink and its tint (see `Tint`): the new ink and the tint to keep with it. */
+type InkStep = (ink: Ink, tint: Tint) => readonly [Ink, Tint];
+
+/** The tints kept with a stroke: one for a stroke of one ink, or one for each point, section by section. */
+type StrokeTints = Tint | readonly (readonly Tint[])[];
+
+function isTint(tints: StrokeTints): tints is Tint {
+  return "hue" in tints;
+}
+
+/**
+ * The object with `step` applied to the ink of each of its strokes, point by point where the ink changes along one,
+ * from the tints kept in `memory` for a stroke changed before (or else those of its colours). The tints of the
+ * strokes made are kept in `memory` in turn: a stroke made white and then darker again finds its colour back.
+ */
+function reinked(item: Item, step: InkStep, memory: WeakMap<PlacedStroke, StrokeTints>): Item {
+  if (isGroup(item)) return { ...item, items: item.items.map((member) => reinked(member, step, memory)) };
+  const known = memory.get(item);
+  if (item.inks === undefined && (known === undefined || isTint(known))) {
+    const [ink, tint] = step(inkOf(item), known ?? tintOf(inkOf(item).color));
+    const changed = inked(item, ink);
+    memory.set(changed, tint);
+    return changed;
+  }
+  // a stroke whose points had different tints keeps one for each, even once they have come to the same ink
+  const inks = item.inks ?? item.sections.map((section) => section.points.map(() => inkOf(item)));
+  const tints = known !== undefined && !isTint(known) ? known : inks.map((section) => section.map((ink) => tintOf(ink.color)));
+  const steps = inks.map((section, s) => section.map((ink, p) => step(ink, tints[s]?.[p] as Tint)));
+  const changed = inkedAlong(item, steps.map((section) => section.map(([ink]) => ink)));
+  memory.set(changed, steps.map((section) => section.map(([, tint]) => tint)));
+  return changed;
+}
 
 /** The lengths, in pixels, that the keys step through for the rope of fixed length. */
 export const ROPE_LENGTHS = [4, 8, 16, 32, 64, 128] as const;
@@ -193,9 +272,11 @@ interface Grab {
 
 /** A run of small changes that make one action, for as long as nothing else happens. */
 interface Run {
-  readonly kind: "arrows" | "crane";
+  readonly kind: "arrows" | "crane" | "ink";
   readonly selection: ReadonlySet<Item>;
   readonly items: readonly Item[];
+  /** The object changed, when it was the one under the pointer rather than the selection. */
+  readonly target?: Item;
 }
 
 /** The zoom factor for a wheel movement: `deltaY > 0` zooms out, `deltaY < 0` zooms in. */
@@ -316,6 +397,32 @@ export class Editor {
   private widthKeyHeld = false;
   /** While the wheel changes the brush for this stroke only: the thickness to come back to. */
   private elasticFrom: number | null = null;
+  /** The ink of the brush, and where it is in `INK_COLORS` for `C` + wheel. */
+  private _ink: Ink = DEFAULT_INK;
+  private inkIndex = BLACK_INDEX;
+  /** The general ink, out of the drawing mode: what the selection and the objects are given, and where it is in `INK_COLORS`. */
+  private _generalInk: Ink = DEFAULT_INK;
+  private generalIndex = BLACK_INDEX;
+  /** The tints kept with the brush, the general ink and the page, and with the strokes whose ink the keys changed (see `Tint`). */
+  private _inkTint: Tint = tintOf(DEFAULT_INK.color);
+  private _generalTint: Tint = tintOf(DEFAULT_INK.color);
+  private pageTint: Tint = tintOf(DEFAULT_BACKGROUND);
+  private readonly strokeTints = new WeakMap<PlacedStroke, StrokeTints>();
+  /** `B` was held when the first key of the ink was pressed: the keys of the ink are about the page. */
+  private pageFirst = false;
+  /** The secondary button was pressed with `C` held: releasing it paints the object under the pointer. */
+  private painting = false;
+  /** The colour of the page, and where it is in `PAGE_COLORS`. */
+  private _background = DEFAULT_BACKGROUND;
+  private pageIndex = WHITE_INDEX;
+  private readonly inkKeysHeld = new Set<InkKey>();
+  /** The ink of the end of the stroke being drawn, which glides towards the ink of the brush, and how far it still has to go. */
+  private strokeInk: Ink = DEFAULT_INK;
+  private inkGlideLeft = 0;
+  /** The ink of each point of the stroke being drawn, section by section, whether it changes along it, and what stands for that stroke in the scene. */
+  private strokeInks: Ink[][] = [];
+  private strokeVaries = false;
+  private strokeOwner: object = {};
   /** The thickness of the end of the stroke on the screen, which glides towards the brush. */
   private inkWidth = DEFAULT_BRUSH_WIDTH;
   /** How many pixels of stroke are left for `inkWidth` to reach the brush. */
@@ -401,20 +508,238 @@ export class Editor {
     return {
       camera: this._camera,
       viewport: this._viewport,
-      sections: current === undefined ? this.flat.sections : [...this.flat.sections, ...current.sections.map(placedAlone)],
+      sections:
+        current === undefined
+          ? this.flat.sections
+          : [...this.flat.sections, ...current.sections.map((section, s) => this.placedCurrent(section, s))],
       strokes: current === undefined ? this.flat.strokes : [...this.flat.strokes, current],
       selectedSections: shape.sections,
       selectionFrame: shape.frame,
       parentFrames: shape.parents,
       band: this.band,
-      brushOutline: this.brushOutline,
+      brush: this.brush,
+      swatch: this.swatch,
+      background: this._background,
     };
   }
 
-  /** The brush around the pointer, as long as the drawing key or the width key is held and no stroke is being drawn. */
-  get brushOutline(): BrushOutline | null {
-    if (!this.pointerInside || this.isDrawing || !(this.drawKeyHeld || this.widthKeyHeld)) return null;
-    return { center: this.last, radius: this._brushWidth / 2 };
+  /** A section of the stroke being drawn, with its inks, as the scene shows it. */
+  private placedCurrent(section: Section, index: number): PlacedSection {
+    const first = this.strokeInks[0]?.[0] ?? this.strokeInk;
+    return placedAlone(section, first, this.strokeOwner, this.strokeVaries ? this.strokeInks[index] : undefined);
+  }
+
+  /** The preview of the brush: in the drawing mode, no stroke being drawn, a disc as wide as the brush, of its ink. */
+  get brush(): BrushPreview | null {
+    if (!this.pointerInside || this.isDrawing || !this.drawKeyHeld) return null;
+    return { center: this.last, radius: this._brushWidth / 2, ink: this._ink };
+  }
+
+  /**
+   * Beside the pointer, the ink that the keys of the ink change: the ink of the brush in the drawing mode; out of it,
+   * the general ink while a key of the ink is held; the colour of the page when `B` came first. None during a stroke.
+   */
+  get swatch(): Swatch | null {
+    if (!this.pointerInside || this.isDrawing) return null;
+    const choosing = this.inkKeysHeld.size > 0;
+    const ink = choosing && this.pageFirst ? { color: this._background, opacity: 1 } : this.drawKeyHeld ? this._ink : choosing ? this._generalInk : null;
+    return ink === null ? null : { center: { x: this.last.x + SWATCH_OFFSET, y: this.last.y + SWATCH_OFFSET }, ink };
+  }
+
+  /** The ink of the brush. */
+  get ink(): Ink {
+    return this._ink;
+  }
+
+  /** The tint kept with the ink of the brush: what `W` comes back to from white or black. */
+  get inkTint(): Tint {
+    return this._inkTint;
+  }
+
+  /** Changes the ink of the brush (one remembered by the page, for instance), with its tint, or that of its colour. */
+  setInk(ink: Ink, tint: Tint = tintOf(ink.color)): void {
+    this._ink = ink;
+    this._inkTint = tint;
+  }
+
+  /** The general ink: what the keys of the ink give the selection, or the object under the pointer, out of the drawing mode. */
+  get generalInk(): Ink {
+    return this._generalInk;
+  }
+
+  /** The tint kept with the general ink. */
+  get generalTint(): Tint {
+    return this._generalTint;
+  }
+
+  setGeneralInk(ink: Ink, tint: Tint = tintOf(ink.color)): void {
+    this._generalInk = ink;
+    this._generalTint = tint;
+  }
+
+  /** The colour of the page, `#rrggbb`. */
+  get background(): string {
+    return this._background;
+  }
+
+  /**
+   * A key of the ink was pressed or released: while it is held, the wheel changes the ink (see `InkKey`). The order
+   * counts: when `B` is already held at the first key of the ink, the keys are about the page until they are all
+   * released.
+   */
+  setInkKeyHeld(key: InkKey, held: boolean): void {
+    if (held) {
+      if (this.inkKeysHeld.size === 0) this.pageFirst = this.widthKeyHeld;
+      this.inkKeysHeld.add(key);
+      return;
+    }
+    this.inkKeysHeld.delete(key);
+    if (this.inkKeysHeld.size === 0 && this.run?.kind === "ink") this.run = null;
+  }
+
+  /**
+   * The pipette (`C^` with nothing else during the press, called before the key is said to be released): the ink
+   * drawn under the pointer, or the colour of the page where there is none, for the brush in the drawing mode (during
+   * a stroke, the end of the stroke glides to it), for the general ink out of it. Returns which ink took it: `null`
+   * with the pointer off the drawing, or when `B` came first.
+   */
+  pickInk(): "brush" | "general" | null {
+    if (!this.pointerInside || this.pageFirst) return null;
+    const ink = inkAt(this.finished, this._camera, this._viewport, this.last) ?? { color: this._background, opacity: 1 };
+    if (!this.isDrawingMode) {
+      this.setGeneralInk(ink);
+      return "general";
+    }
+    this.setInk(ink);
+    if (this.recorder) this.startInkGlide(this.colorGlideStretch());
+    return "brush";
+  }
+
+  /**
+   * What one notch of a key of the ink does to an ink and its tint, and the place in `INK_COLORS` of the brush or of
+   * the general ink. `W` keeps the tint; `C` and `X` take that of the new colour.
+   */
+  private inkStep(key: InkKey, notches: number, brush: boolean): InkStep {
+    if (key === "color") {
+      const index = stepped(brush ? this.inkIndex : this.generalIndex, notches, INK_COLORS.length);
+      if (brush) this.inkIndex = index;
+      else this.generalIndex = index;
+      const color = (INK_COLORS[index] as (typeof INK_COLORS)[number]).color;
+      return (ink) => [{ ...ink, color }, tintOf(color)];
+    }
+    if (key === "hue") {
+      return (ink, tint) => {
+        const color = turnedHue(ink.color, notches, tint);
+        return [{ ...ink, color }, tintOf(color)];
+      };
+    }
+    if (key === "lightness") return (ink, tint) => [{ ...ink, color: lighter(ink.color, -notches, tint) }, tint];
+    return (ink, tint) => [{ ...ink, opacity: moreOpaque(ink.opacity, -notches) }, tint];
+  }
+
+  /**
+   * A notch of the wheel with a key of the ink held, `notches` being 1 towards the user: the next colour, the hue
+   * turned by 15 degrees, less light, less opaque. When `B` came first, the page. In the drawing mode, the brush;
+   * during a stroke, the end of the stroke glides to the new ink, as its thickness does after a notch. Out of the
+   * drawing mode, the general ink, and with it the selection, or else the object under the pointer: all of it to the
+   * colour of the general ink with `C`, from the ink of each of its strokes with the other keys.
+   */
+  private inkWheel(key: InkKey, notches: number): void {
+    if (this.pageFirst) {
+      if (key === "color") {
+        this.pageIndex = stepped(this.pageIndex, notches, PAGE_COLORS.length);
+        this._background = (PAGE_COLORS[this.pageIndex] as (typeof PAGE_COLORS)[number]).color;
+        this.pageTint = tintOf(this._background);
+      } else if (key === "hue") {
+        this._background = turnedHue(this._background, notches, this.pageTint);
+        this.pageTint = tintOf(this._background);
+      } else if (key === "lightness") {
+        this._background = lighter(this._background, -notches, this.pageTint);
+      }
+      return;
+    }
+    if (this.isDrawingMode) {
+      this.setInk(...this.inkStep(key, notches, true)(this._ink, this._inkTint));
+      if (this.recorder) this.startInkGlide(key === "color" ? this.colorGlideStretch() : 1);
+      return;
+    }
+    const step = this.inkStep(key, notches, false);
+    this.setGeneralInk(...step(this._generalInk, this._generalTint));
+    if (this.isBusy) return;
+    if (this._selection.size > 0) {
+      this.changeSelectedInRun("ink", (item) => reinked(item, step, this.strokeTints));
+      return;
+    }
+    const under = this.pointerInside ? this.objectsAt(this.last)[0] : undefined;
+    if (under !== undefined) this.changeObjectInRun(under, (item) => reinked(item, step, this.strokeTints));
+  }
+
+  /** Replaces `item` by `change(item)`, as a part of one action with the changes made to it just before, if nothing else happened since. */
+  private changeObjectInRun(item: Item, change: (item: Item) => Item): void {
+    const run = this.run;
+    const goesOn = run !== null && run.kind === "ink" && run.target === item && run.items === this.finished;
+    const changed = change(item);
+    const items = this.finished.map((each) => (each === item ? changed : each));
+    if (goesOn) this.setItems(items);
+    else this.commit(items);
+    this.run = { kind: "ink", selection: this._selection, items: this.finished, target: changed };
+  }
+
+  /**
+   * `C.rmb^`: the object under the pointer takes the general ink, all of its strokes, as one action; on the bare page,
+   * the page takes its colour (unless it is transparent).
+   */
+  private paint(): void {
+    if (this.isBusy || !this.pointerInside) return;
+    const [ink, tint] = [this._generalInk, this._generalTint];
+    const target = this.objectsAt(this.last)[0];
+    if (target === undefined) {
+      if (ink.color !== "transparent") [this._background, this.pageTint] = [ink.color, tint];
+      return;
+    }
+    const painted = reinked(target, () => [ink, tint], this.strokeTints);
+    const selected = this._selection.has(target);
+    this.commit(this.finished.map((item) => (item === target ? painted : item)));
+    if (selected) this.select([...this._selection, painted]);
+  }
+
+  /**
+   * The ink of the brush changed during a stroke: the end of the stroke starts gliding to it, from where it is, over
+   * the same length as the thickness, `stretch` times.
+   */
+  private startInkGlide(stretch: number): void {
+    this.inkGlideLeft = Math.max(WIDTH_GLIDE_PIXELS, WIDTH_GLIDE_PER_THICKNESS * this._brushWidth) * stretch;
+  }
+
+  /** How many times longer than the thickness the end of the stroke glides to a colour given by `C` or the pipette: the further, the longer. */
+  private colorGlideStretch(): number {
+    return 1 + (COLOR_GLIDE_STRETCH - 1) * inkGap(this.strokeInk, this._ink);
+  }
+
+  /** The ink of the end of the stroke once it has gone `distance` pixels further: closer to the brush, mixed in a straight line. */
+  private glidedStrokeInk(distance: number): Ink {
+    if (this.inkGlideLeft <= 0) return this.strokeInk;
+    this.strokeInk = mixInks(this.strokeInk, this._ink, distance / this.inkGlideLeft); // all the way once the distance is covered
+    this.inkGlideLeft -= distance;
+    return this.strokeInk;
+  }
+
+  /** Adds a point of the screen to the stroke being drawn, with its thickness and its ink, which follows the points. */
+  private record(p: ScreenPoint, width: number, ink: Ink): void {
+    const recorder = this.recorder;
+    if (recorder === null) return;
+    const added = recorder.addScreenPoint(this._camera, this._viewport, p, width);
+    if (added === "ignored") return;
+    const last = this.strokeInks[this.strokeInks.length - 1];
+    if (added === "added" && last !== undefined) last.push(ink);
+    // a new section starts with the junction, the same point as the end of the previous one
+    else this.strokeInks.push(last === undefined ? [ink] : [last[last.length - 1] as Ink, ink]);
+    if (!sameInk(ink, this.strokeInks[0]?.[0] as Ink)) this.strokeVaries = true;
+  }
+
+  /** The stroke being drawn, as an object: with the ink of each of its points, or one ink when it does not change. */
+  private finishedStroke(recorder: StrokeRecorder): PlacedStroke {
+    return inkedAlong(recorder.stroke, this.strokeInks.map((section) => [...section]));
   }
 
   /** The thickness of the brush now, in pixels on the screen. */
@@ -566,9 +891,16 @@ export class Editor {
         return;
       }
       this.recorder = new StrokeRecorder();
+      this.strokeInk = this._ink;
+      this.strokeInks = [];
+      this.strokeVaries = false;
+      this.strokeOwner = {};
       this.rope = ropeFor(this._pen);
       this.inkWidth = this._brushWidth;
-      this.recorder.addScreenPoint(this._camera, this._viewport, this.rope.start(p, time), this.inkWidth);
+      this.record(this.rope.start(p, time), this.inkWidth, this.strokeInk);
+    } else if (button === "secondary" && this.inkKeysHeld.has("color") && !this.isDrawing) {
+      this.painting = true; // C + right button: it paints, and the view does not move
+      this.last = p;
     } else {
       this.panButtons += 1;
       this.last = p;
@@ -592,7 +924,10 @@ export class Editor {
     } else if (this.recorder) {
       const from = this.rope.position;
       const brush = this.rope.move(p, time);
-      if (brush) this.recorder.addScreenPoint(this._camera, this._viewport, brush, this.glidedInk(Math.hypot(brush.x - from.x, brush.y - from.y)));
+      if (brush) {
+        const distance = Math.hypot(brush.x - from.x, brush.y - from.y);
+        this.record(brush, this.glidedInk(distance), this.glidedStrokeInk(distance));
+      }
     } else if (this.press && this.press.target === undefined && !this.press.dragging) {
       const start = worldToScreen(this._camera, this._viewport, this.press.start);
       if (Math.hypot(p.x - start.x, p.y - start.y) > DRAG_THRESHOLD_PIXELS) this.press.dragging = true;
@@ -613,6 +948,11 @@ export class Editor {
    */
   pointerUp(button: Button = "primary"): SelectionReport | null {
     if (button !== "primary") {
+      if (button === "secondary" && this.painting) {
+        this.painting = false;
+        this.paint();
+        return null;
+      }
       this.panButtons = Math.max(0, this.panButtons - 1);
       return null;
     }
@@ -621,7 +961,7 @@ export class Editor {
       return null;
     }
     if (this.recorder) {
-      this.commit([...this.finished, this.recorder.stroke]);
+      this.commit([...this.finished, this.finishedStroke(this.recorder)]);
       this.recorder = null;
       if (this.hold) this.hold.count += 1;
       if (!this.drawKeyHeld) this.endHold(); // the key was released during the stroke
@@ -1241,6 +1581,11 @@ export class Editor {
    * whole power of 2 away from what it was at the press: the closest to the zoom made.
    */
   wheel(p: ScreenPoint, deltaY: number, modifiers: Modifiers = {}): void {
+    const inkKey = INK_KEYS.find((key) => this.inkKeysHeld.has(key));
+    if (inkKey !== undefined) {
+      if (deltaY !== 0) this.inkWheel(inkKey, deltaY > 0 ? 1 : -1);
+      return;
+    }
     if (this.isDrawingMode && (this.widthKeyHeld || this.elasticFrom !== null)) {
       if (deltaY !== 0) {
         // as if the view had zoomed: zooming out makes the brush larger on the drawing
@@ -1369,6 +1714,8 @@ export class Editor {
     this.setItems([...drawing.items, ...this.finished]);
     this.history.length = 0;
     if (!this.isDrawing) this._camera = drawing.view;
+    this._background = drawing.background ?? DEFAULT_BACKGROUND;
+    this.pageTint = tintOf(this._background);
   }
 
   /**

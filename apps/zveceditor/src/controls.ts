@@ -10,7 +10,9 @@ import {
   ROPE_LENGTHS,
   SPEED_ROPE_MAX,
 } from "./editor";
+import { DEFAULT_INK, type Ink, isInkColor, isOpacity } from "@eurekanvas/engine";
 import { MIN_SPEED_ROPE } from "./rope";
+import type { Tint } from "./ink";
 
 export interface ButtonChange {
   readonly button: Button;
@@ -85,6 +87,37 @@ export function parseStoredPen(stored: string | null): Pen {
 export function parseStoredBrushWidth(stored: string | null): number {
   const width = stored === null ? Number.NaN : Number(stored);
   return Number.isFinite(width) && width > 0 ? width : DEFAULT_BRUSH_WIDTH;
+}
+
+/** The ink of the brush remembered by the browser (`{"color":"#ff0000","opacity":0.5}`); black, fully opaque, otherwise. */
+export function parseStoredInk(stored: string | null): Ink {
+  try {
+    const raw: unknown = stored === null ? null : JSON.parse(stored);
+    if (typeof raw === "object" && raw !== null) {
+      const { color, opacity } = raw as Record<string, unknown>;
+      if (isInkColor(color) && isOpacity(opacity)) return { color: color.toLowerCase(), opacity };
+    }
+  } catch {
+    // not an ink
+  }
+  return DEFAULT_INK;
+}
+
+/**
+ * The tint kept with an ink remembered by the browser (`{"color":"#ffffff","opacity":1,"hue":0,"saturation":1}`), or
+ * none when it was not remembered: the ink then takes that of its colour.
+ */
+export function parseStoredTint(stored: string | null): Tint | undefined {
+  try {
+    const raw: unknown = stored === null ? null : JSON.parse(stored);
+    if (typeof raw === "object" && raw !== null) {
+      const { hue, saturation } = raw as Record<string, unknown>;
+      if (typeof hue === "number" && Number.isFinite(hue) && typeof saturation === "number" && saturation >= 0 && saturation <= 1) return { hue, saturation };
+    }
+  } catch {
+    // not an ink
+  }
+  return undefined;
 }
 
 export const DRAWING_FILE_EXTENSION = ".zvec.json";

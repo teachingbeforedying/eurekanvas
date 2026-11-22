@@ -11,8 +11,8 @@
  */
 
 import { type Camera, type Point, type ScreenPoint, type Turn, type Viewport, turnOf, turned, worldToScreen } from "./camera";
-import { type Item, isGroup } from "./drawing";
-import { equals } from "./dyadic";
+import { DEFAULT_INK, type Ink, type Item, isGroup } from "./drawing";
+import { add, equals, fromNumber, mul, neg, shift, sub, toNumber } from "./dyadic";
 import type { Section } from "./stroke";
 import { type Transform, applyTransform, composeTransforms } from "./transform";
 
@@ -27,22 +27,32 @@ export interface PlacedSection {
   /** Degrees, in [0, 360): how far the local axes are turned from the world's, clockwise on the screen. */
   readonly angle: number;
   readonly mirror: boolean;
+  /** The ink of its stroke (of the first point of the stroke, when its ink changes along it). */
+  readonly ink: Ink;
+  /** When the ink of its stroke changes along it: the ink of each of its points. */
+  readonly inks?: readonly Ink[];
+  /** What stands for its stroke: the sections of one stroke share it, so that a translucent stroke is drawn as one layer. */
+  readonly owner: object;
 }
 
-// A section is immutable, so its place without a transform can be remembered for as long as it lives.
+// A section is immutable, so its place without a transform can be remembered for as long as it lives, with its ink.
 const alone = new WeakMap<Section, PlacedSection>();
 
-/** A section where it was drawn, without any transform. Always the same object for the same section. */
-export function placedAlone(section: Section): PlacedSection {
+/**
+ * A section where it was drawn, without any transform, with the ink of its stroke (and of each of its points, when
+ * it changes along the stroke) and what stands for that stroke (by default, the section itself). Always the same
+ * object for the same section, inks and owner.
+ */
+export function placedAlone(section: Section, ink: Ink = DEFAULT_INK, owner: object = section, inks?: readonly Ink[]): PlacedSection {
   const known = alone.get(section);
-  if (known !== undefined) return known;
-  const placed = { section, anchor: section.anchor, zLevel: section.zLevel, factor: 1, angle: 0, mirror: false };
+  if (known !== undefined && known.ink === ink && known.owner === owner && known.inks === inks) return known;
+  const placed = { section, anchor: section.anchor, zLevel: section.zLevel, factor: 1, angle: 0, mirror: false, ink, owner, ...(inks && { inks }) };
   alone.set(section, placed);
   return placed;
 }
 
-/** A section placed by a transform. */
-export function placeSection(section: Section, t: Transform): PlacedSection {
+/** A section placed by a transform, with the inks of its stroke and what stands for that stroke (see `placedAlone`). */
+export function placeSection(section: Section, t: Transform, ink: Ink = DEFAULT_INK, owner: object = section, inks?: readonly Ink[]): PlacedSection {
   return {
     section,
     anchor: applyTransform(t, section.anchor),
@@ -50,6 +60,26 @@ export function placeSection(section: Section, t: Transform): PlacedSection {
     factor: t.factor,
     angle: t.angle,
     mirror: t.mirror,
+    ink,
+    owner,
+    ...(inks && { inks }),
+  };
+}
+
+/**
+ * A world point in the local units of a placed section. The difference with the anchor is exact, and only the result
+ * is rounded to floats: it stays as precise as the local coordinates themselves, at any depth.
+ */
+export function localPointOf(placed: PlacedSection, w: Point): ScreenPoint {
+  const turn = turnOf(placed.angle);
+  const [cos, sin] = [fromNumber(turn.cos), fromNumber(turn.sin)];
+  const dx = sub(w.x, placed.anchor.x);
+  const dy = sub(w.y, placed.anchor.y);
+  const x = add(mul(cos, dx), mul(sin, dy));
+  const y = sub(mul(cos, dy), mul(sin, dx));
+  return {
+    x: toNumber(shift(x, placed.zLevel)) / placed.factor,
+    y: toNumber(shift(placed.mirror ? neg(y) : y, placed.zLevel)) / placed.factor,
   };
 }
 
@@ -135,7 +165,11 @@ function collect(item: Item, outer: Transform | null, into: PlacedSection[]): vo
   if (isGroup(item)) {
     for (const member of item.items) collect(member, t, into);
   } else {
-    for (const section of item.sections) into.push(t === null ? placedAlone(section) : placeSection(section, t));
+    const ink = item.ink ?? DEFAULT_INK;
+    item.sections.forEach((section, s) => {
+      const inks = item.inks?.[s];
+      into.push(t === null ? placedAlone(section, ink, item, inks) : placeSection(section, t, ink, item, inks));
+    });
   }
 }
 

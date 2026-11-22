@@ -12,9 +12,9 @@
  */
 
 import { type Camera, type ScreenPoint, type Turn, type Viewport, turnOf } from "./camera";
-import { type Dyadic, ONE, ZERO, add, fromNumber, magnitude, mul, neg, quotient, shift, sign, squareRoot, sub, toNumber } from "./dyadic";
+import { type Dyadic, ONE, ZERO, add, compare, fromNumber, magnitude, mul, neg, quotient, shift, sign, squareRoot, sub, toNumber } from "./dyadic";
 import type { PathCommand } from "./outline";
-import { type PlacedSection, sectionExtent, sectionScale } from "./placement";
+import { type PlacedSection, localPointOf, sectionExtent, sectionScale } from "./placement";
 import type { LocalPoint } from "./stroke";
 
 /** A point of the screen, in exact pixels from its middle. */
@@ -80,20 +80,6 @@ function exactMapping(placed: PlacedSection, camera: Camera) {
       return { x: add(origin.x, add(mul(xAxis.x, x), mul(yAxis.x, y))), y: add(origin.y, add(mul(xAxis.y, x), mul(yAxis.y, y))) };
     },
     radius: (p: LocalPoint): Dyadic => mul(fromNumber(p.width / 2), k),
-  };
-}
-
-/** The middle of the screen, in the local units of the section: a float, which only has to tell what is near. */
-function middleInLocalUnits(placed: PlacedSection, camera: Camera): ScreenPoint {
-  const turn = turnOf(placed.angle);
-  const [cos, sin] = [fromNumber(turn.cos), fromNumber(turn.sin)];
-  const dx = sub(camera.center.x, placed.anchor.x);
-  const dy = sub(camera.center.y, placed.anchor.y);
-  const x = add(mul(cos, dx), mul(sin, dy));
-  const y = sub(mul(cos, dy), mul(sin, dx));
-  return {
-    x: toNumber(shift(x, placed.zLevel)) / placed.factor,
-    y: toNumber(shift(placed.mirror ? neg(y) : y, placed.zLevel)) / placed.factor,
   };
 }
 
@@ -203,12 +189,25 @@ function pushPolygon(out: PathCommand[], polygon: readonly ScreenPoint[], viewpo
   out.push({ type: "Z" });
 }
 
+/** A piece of the ink of a section cut to the screen: the part of one of its capsules that is on the screen. */
+export interface FarPiece {
+  /** The capsule: from point `capsule` of the section to the next one, or the point alone. */
+  readonly capsule: number;
+  /** In the coordinates of the screen. */
+  readonly commands: readonly PathCommand[];
+}
+
 /**
  * The ink of a section, cut to the screen, as path commands in the coordinates of the screen: every number is small,
  * at any depth, and every contour runs in the same direction, so that filling with the "non-zero" rule gives the
  * union of the shapes. Empty when none of its ink is on the screen.
  */
 export function farOutline(placed: PlacedSection, camera: Camera, viewport: Viewport): PathCommand[] {
+  return farPieces(placed, camera, viewport).flatMap((piece) => piece.commands);
+}
+
+/** As `farOutline`, capsule by capsule: a stroke whose ink changes along it colours each piece by its own capsule. */
+export function farPieces(placed: PlacedSection, camera: Camera, viewport: Viewport): FarPiece[] {
   const halfWidth = viewport.width / 2 + SCREEN_MARGIN;
   const halfHeight = viewport.height / 2 + SCREEN_MARGIN;
   const screen: readonly ScreenPoint[] = [
@@ -222,11 +221,11 @@ export function farOutline(placed: PlacedSection, camera: Camera, viewport: View
   const size = Math.max(Math.abs(extent.minX), Math.abs(extent.maxX), Math.abs(extent.minY), Math.abs(extent.maxY), extent.maxWidth);
   // what floats cannot tell apart, in local units, and how far the screen goes
   const band = reach / sectionScale(placed, camera) + 1e-12 * (size + 1);
-  const q = middleInLocalUnits(placed, camera);
+  const q = localPointOf(placed, camera.center); // the middle of the screen: a float, which only has to tell what is near
   const half = extent.maxWidth / 2 + band;
   if (!(q.x >= extent.minX - half && q.x <= extent.maxX + half && q.y >= extent.minY - half && q.y <= extent.maxY + half)) return [];
 
-  const out: PathCommand[] = [];
+  const out: FarPiece[] = [];
   const points = placed.section.points;
   const mapping = exactMapping(placed, camera);
   const count = Math.max(1, points.length - 1);
@@ -239,14 +238,56 @@ export function farOutline(placed: PlacedSection, camera: Camera, viewport: View
       // the whole screen is inside this capsule: nothing else can add to it
       const whole: PathCommand[] = [];
       pushPolygon(whole, screen, viewport);
-      return whole;
+      return [{ capsule: i, commands: whole }];
     }
     let polygon: readonly ScreenPoint[] = screen;
     for (const plane of capsulePlanes(mapping.point(a), mapping.radius(a), mapping.point(b), mapping.radius(b), reach)) {
       polygon = clipped(polygon, plane);
       if (polygon.length === 0) break;
     }
-    if (polygon.length >= 3) pushPolygon(out, polygon, viewport);
+    if (polygon.length >= 3) {
+      const commands: PathCommand[] = [];
+      pushPolygon(commands, polygon, viewport);
+      out.push({ capsule: i, commands });
+    }
   }
   return out;
+}
+
+/**
+ * The axis of a capsule of a section, near the screen, for a gradient along it drawn with small numbers: two points of
+ * the screen on either side of its middle, on the line of the axis, and where they are along the capsule (0 at its
+ * first point, 1 at the next one, beyond that outside it). Seen from very deep, both are where the middle of the
+ * screen is: the ink does not change across the screen.
+ */
+export function farAxis(
+  placed: PlacedSection,
+  camera: Camera,
+  viewport: Viewport,
+  capsule: number,
+): { readonly from: ScreenPoint; readonly to: ScreenPoint; readonly tFrom: number; readonly tTo: number } {
+  const points = placed.section.points;
+  const first = points[capsule];
+  if (first === undefined) throw new RangeError(`the section has no point ${capsule}`);
+  const mapping = exactMapping(placed, camera);
+  const a = mapping.point(first);
+  const b = mapping.point(points[capsule + 1] ?? first);
+  const middle = { x: viewport.width / 2, y: viewport.height / 2 };
+  const [dx, dy] = [sub(b.x, a.x), sub(b.y, a.y)];
+  const length2 = add(mul(dx, dx), mul(dy, dy));
+  if (sign(length2) === 0) return { from: middle, to: middle, tFrom: 0, tTo: 0 };
+  // where the middle of the screen is along the axis, exactly, then as a float
+  const t = quotient(neg(add(mul(a.x, dx), mul(a.y, dy))), length2);
+  const absolute = (d: Dyadic): Dyadic => (sign(d) < 0 ? neg(d) : d);
+  const larger = compare(absolute(dx), absolute(dy)) >= 0 ? absolute(dx) : absolute(dy);
+  const [ux, uy] = [quotient(dx, larger), quotient(dy, larger)];
+  const norm = Math.hypot(ux, uy);
+  const reach = Math.hypot(middle.x, middle.y) + SCREEN_MARGIN;
+  const dt = reach / toNumber(squareRoot(length2, EXTRA_BITS)); // 0 when the capsule is longer than a float can say
+  return {
+    from: { x: middle.x - (ux / norm) * reach, y: middle.y - (uy / norm) * reach },
+    to: { x: middle.x + (ux / norm) * reach, y: middle.y + (uy / norm) * reach },
+    tFrom: t - dt,
+    tTo: t + dt,
+  };
 }

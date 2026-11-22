@@ -6,6 +6,7 @@
  */
 
 import type { Camera, ScreenPoint, Viewport } from "./camera";
+import type { Ink } from "./drawing";
 import type { OrientedRectangle, RectangleMode } from "./hit";
 import { farOutline } from "./far";
 import type { PathCommand } from "./outline";
@@ -34,8 +35,12 @@ export interface Scene {
   readonly parentFrames?: readonly OrientedRectangle[];
   /** The rectangle being dragged to select, if any. */
   readonly band?: SelectionBand | null;
-  /** The brush around the pointer, on the screen, if it is shown. */
-  readonly brushOutline?: { readonly center: ScreenPoint; readonly radius: number } | null;
+  /** The preview of the brush around the pointer, if it is shown: a disc as wide as the brush, of its ink. */
+  readonly brush?: { readonly center: ScreenPoint; readonly radius: number; readonly ink: Ink } | null;
+  /** A small disc of an ink beside the pointer, if it is shown: the ink being chosen. */
+  readonly swatch?: { readonly center: ScreenPoint; readonly ink: Ink } | null;
+  /** The colour of the page, `#rrggbb`; `DEFAULT_BACKGROUND` without one. */
+  readonly background?: string;
 }
 
 export interface Renderer {

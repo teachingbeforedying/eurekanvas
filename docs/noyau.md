@@ -361,6 +361,47 @@ La sélection doit servir à tout : assembler des fichiers, corriger un dessin, 
 
 **Non prévu pour l'instant** : poignées, lasso, verrouillage, ordre d'affichage, aimantation à une grille.
 
+## La couleur : décisions (2026-11-15)
+
+Sébastien veut la couleur comme dans l'ancienne version (`3DRoom+ic.html` : `colorScroll`, `opacityScroll`, `lightnessScroll`), d'abord pour pouvoir essayer les fonds : un trait noir sur un fond noir ne se voit pas.
+
+Notation de Sébastien (déjà dans `still_shute.txt`), qui garde l'ordre des appuis : la première touche désigne le sujet, les suivantes l'opération, et le dernier élément est l'événement qui agit. `C.scroll` = la molette pendant que `C` est tenu ; `R.H` = `H` relâché pendant que `R` est tenu ; `C^` = `C` relâché ; `C` seul = `C` relâché sans rien d'autre pendant l'appui. Ajouts acceptés le 2026-11-15 : `^` au milieu d'une chaîne pour un relâchement qui compte (`².C.²^.B.scroll`), le sens de la molette (`scroll↓` vers soi, `scroll↑` vers l'écran), et les boutons de la souris (`lmb`, `rmb`, `mmb`, avec `^` pour le relâchement). L'ancienne version s'appelle **iC** ou **iC legacy**.
+
+**Décisions de Sébastien** :
+- **Les réglages de l'encre sur la rangée du bas**, lus par leur place :
+  - `C.scroll` : la couleur suivante d'une liste de 10, celle de l'ancienne version (lime, rouge, vert, bleu, blanc, noir, orange, violet, jaune, transparent), noir au départ ;
+  - `X.scroll` (nouveau, son idée) : la teinte, 15° par cran (24 crans pour un tour). Sur du noir, du blanc, un gris ou du transparent, le premier cran donne la couleur pure (rouge), puis elle tourne ;
+  - `V.scroll` : l'opacité, par 10 %, de 0 à 100 % ;
+  - `W.scroll` (nouveau, au lieu de `C.V.scroll`) : la luminosité, par 10 %. `W` est à gauche de `X` (Z sur un clavier anglais) ;
+  - `C` seul : la pipette.
+- **Le sens de l'ancienne version** : la molette vers soi donne la couleur suivante, moins d'opacité, moins de lumière ; la teinte tourne de +15°.
+- **Une encre invisible est permise** (transparent, 0 %), comme dans l'ancienne version : elle se clique là où elle est.
+- **En traçant, l'encre glisse** (précisé le 2026-11-15, après son essai : au début, changer l'encre coupait le trait, comme dans iC legacy, et il voulait un dégradé) : `².lmb.C.scroll`, `².lmb.X.scroll`, `².lmb.W.scroll` et `².lmb.V.scroll` font aller l'encre de la fin du trait vers la nouvelle sur la même longueur que l'épaisseur après un cran, `max(30 px, 3 × la brosse)`, dans un seul trait. Un cran pendant un glissement repart de l'encre du moment. Les couleurs se mélangent directement (rouge, violet foncé, bleu), et un dégradé d'opacité ne fonce nulle part.
+- **`C.scroll` en traçant glisse plus longtemps** (précisé le 2026-11-22, après son essai : les sauts de la liste étaient trop brusques à l'écran) : la longueur va de celle de l'épaisseur pour deux encres proches à 8 fois plus pour deux encres opposées (noir et blanc, opaque et transparent), selon leur écart, quitte à ce que la couleur visée n'arrive pas tout de suite sous la brosse. Le mélange reste direct. `X`, `W` et `V` gardent `max(30 px, 3 × la brosse)`. `C.scroll` garde la liste d'iC ; `X.scroll` reste le parcours fin de la teinte.
+- **Des intervalles de couleur unie : essayés, abandonnés** (le 2026-11-22). Il est revenu au dégradé dans chaque intervalle, après avoir vu le trait « tout bumpy » : les marches de couleur se voient en écailles (l'œil exagère les marches sur un dégradé, effet des bandes de Mach, même à 4 niveaux sur 255 ; à 12 niveaux pour `V` sur 30 px). Ce qui avait été essayé, une fois le glissement de `C` allongé (il voulait des traits « parfaits » « comme avant ») : plus de dégradé à l'intérieur d'un intervalle. Chaque intervalle entre deux points a la couleur unie de son point d'arrivée, celui que la brosse vient de poser, et son bout rond recouvre la fin du précédent, comme un tampon. Il a essayé aussi une limite droite en travers du trait, au point, et a préféré les tampons. Sur un long glissement de `C`, les marches font quelques niveaux sur 255 ; sur les 30 px de `X`, `W`, `V`, une dizaine, plus si la main va vite.
+- **`W` garde la couleur de base** (précisé le 2026-11-22) : en blanc ou en noir, la teinte et la saturation disparaissent, et `W` ramenait du gris. Le pinceau, l'encre générale et la page gardent donc leur teinte et leur saturation (rechargées avec la page pour les deux encres), jusqu'à ce que `C`, `X` ou la pipette changent la couleur. Chaque trait changé par les touches de l'encre garde aussi la sienne : un objet poussé jusqu'au blanc retrouve sa couleur.
+- **Deux encres** (précisé le 2026-11-15, après son premier essai) : celle du pinceau, réglée seulement en mode dessin (`².C.scroll`, `².C^`), et une encre générale hors mode dessin. Hors dessin, `C.scroll` fait avancer l'encre générale dans la liste et la donne à toute la sélection ; `X`, `V` et `W` la changent aussi, et partent de l'encre de chaque trait sélectionné : un dessin garde ses écarts de couleur. Sans sélection, c'est l'objet sous le pointeur qui change ; sur la page vide, rien, et la molette ne zoome pas. `C^` hors dessin prend l'encre générale sous le pointeur, et `C.rmb^` la donne à l'objet sous le pointeur (son idée, reprise d'iC legacy) : pipette sur un objet, peinture sur un autre.
+- **La preview du pinceau** (le `brushPreview` d'iC legacy) : en mode dessin seulement, hors tracé, un disque de la vraie taille du pinceau et une pastille de 16 px à côté du pointeur, tous deux de l'encre réelle (couleur et opacité), avec un fin contour gris. Il l'a demandée après avoir cru que `C^` changeait la couleur : la pastille de 24 px montrée pendant `C.scroll` disparaissait au relâchement.
+- **La sélection** : l'encre garde sa couleur, entourée d'un liseré bleu de 2 px, et le cadre pointillé reste.
+- **La page** : `B.C.scroll`, `B.X.scroll`, `B.W.scroll`, en mode dessin ou non ; `B.V.scroll` ne fait rien. L'ordre compte : `B` d'abord désigne la page, et `C.B.scroll` fait comme `C.scroll`. Sa couleur est enregistrée avec le dessin.
+- **Au relâchement** : seulement `C`, `X` et `W` (seul `C` a un geste au relâchement pour l'instant, la pipette). Les autres touches gardent l'appui.
+- **Pour plus tard** : la saisie de nombres de l'ancienne version (`W` tenu) passera sur `N` avec mathgame : `N` tenu pour taper, `N.scroll` pour changer une valeur (l'ancien `valueScroll`), `Shift.N` pour verrouiller.
+
+**Mes choix, à juger** :
+- une encre par trait, et une par point seulement quand elle change le long du trait ;
+- un trait translucide est dessiné d'une seule couche : ses jonctions entre niveaux de zoom ne foncent pas ;
+- la pipette en traçant (`².lmb.C^`) fait glisser l'encre aussi, plus ou moins longtemps selon l'écart, comme `C` ; sur un dégradé, elle prend l'encre à l'endroit visé ;
+- l'écart de deux encres est le plus grand de la distance de leurs couleurs (rouge, vert et bleu ensemble, 1 entre le noir et le blanc) et de l'écart de leurs opacités ; une encre transparente prend la couleur de l'autre, sans opacité. Le glissement de `C` fait `max(30 px, 3 × la brosse) × (1 + 7 × écart)` : 240 px du noir au blanc, environ 200 px de la chartreuse au rouge, 175 px du noir à l'orange, 165 px du rouge au vert, avec une brosse fine ;
+- `X` depuis le blanc ou le noir obtenus par `W` tourne la teinte gardée et donne sa couleur pure (luminosité 50 %), au lieu de repartir du rouge ;
+- la teinte gardée avec chaque trait dure le temps de la session, pas seulement le temps d'un appui sur `W` : elle n'est pas dans le fichier, et elle est perdue quand le trait change autrement (déplacé, tourné, recoloré par `C`). Celle de la page aussi ; un dessin rechargé donne à la page la teinte de sa couleur ;
+- sur une sélection, `C.scroll` donne la même couleur à tout un dégradé (chaque point garde son opacité), `X`, `W` et `V` changent chaque point à partir du sien ; `C.rmb^` donne une encre unie ;
+- la pipette prend l'encre du trait le plus haut sous le pointeur, fond compris, ou la couleur de la page ;
+- hors dessin, tant que `C`, `X`, `V` ou `W` est tenu, la pastille montre l'encre générale (la couleur de la page quand `B` est venu d'abord) ; les messages disent « brush ink: red, 100% », « ink: red, 100% » ou « page: black » ;
+- `C.rmb^` peint l'objet entier (tous ses traits) ; sur la page vide, il donne la couleur à la page, comme le rectangle de fond qu'iC legacy créait ; avec `C` tenu, le bouton droit ne déplace pas la vue ;
+- `B` seul hors mode dessin ne montre plus de cercle : la molette y zoome ;
+- les deux encres sont retenues par le navigateur, comme l'épaisseur ;
+- une suite de crans sur la sélection est une seule action. La couleur de la page ne s'annule pas, comme la vue, et `Ctrl+O` ne la change pas.
+
 ## Voir un trait à tout niveau de zoom : décisions (2026-11-08)
 
 Sébastien veut voir un trait quel que soit le niveau de zoom à l'intérieur de celui-ci.
@@ -744,6 +785,135 @@ Décisions dans « Voir un trait à tout niveau de zoom : décisions ». Le form
 - le temps d'une image avec 300 traits de 80 points dont le bord traverse l'écran : 14 à 25 ms de 13 à 1000 niveaux, contre 38 ms au niveau 0 par la route habituelle.
 
 **Contrôle par mutation** : 70 modifications volontaires, 68 tuées. Les 2 qui survivent sont équivalentes : le rejet par la boîte de la section et le saut des capsules lointaines ne font que gagner du temps, le résultat est le même sans eux. Au premier passage, 22 survivaient. Certaines ont montré du code inutile, retiré : l'échantillonnage grossier des arcs, la condition sur l'écart de niveaux dans le choix de la route, deux tests dans `sectionTouches`, et les cas particuliers d'une division par zéro. Les autres ont montré des trous dans les tests : un objet transformé loin de son ancre, un disque contenu dans l'autre, les deux bouts d'une capsule effilée, une racine irrationnelle, le milieu d'une tangente, un arc doux, un coin d'écran, et l'échelle de l'objet pour un fond.
+
+## La couleur : livraison (2026-11-15)
+
+Décisions dans « La couleur : décisions ».
+
+- **Format** (`drawing.ts`, `docs/drawing-format.md`) : `Ink { color, opacity }` sur un trait (`color` en `#rrggbb` ou `transparent`, `opacity` de 0 à 1), `background` dans l'enveloppe. Les deux sont facultatifs et la version reste 3 : un lecteur plus ancien dessine en noir sur blanc, sans rien déplacer. Un trait noir et opaque n'écrit pas d'encre.
+- **Moteur** :
+  - `placement.ts` : chaque section placée porte l'encre de son trait et son `owner`, ce qui tient lieu de son trait (les sections d'un trait le partagent). `placedAlone` garde la même section placée tant que l'encre et le trait ne changent pas. `localPointOf`, venu de `far.ts`, donne un point du monde dans les unités locales d'une section.
+  - `hit.ts` : `inkAt`, l'encre dessinée sous un point, fond compris. Elle suit ce que `selectDrawableSections` dessine : un bord vu de très profond est là où le contour coupé à l'écran le met. Un premier essai en flottants se trompait de bord au-delà d'une cinquantaine de niveaux.
+  - `render.ts` : `Scene.background`, et la pastille (`brushOutline.ink`).
+- **Rendu** (`fabric-renderer.ts`) :
+  - chaque trait avec son encre, la page de la couleur de la scène ;
+  - un trait translucide de plusieurs sections est dessiné sur un calque (`Layer` : une toile hors écran de la taille de la page, partagée par les calques d'une image), opaque, puis posé avec son opacité : aucune jonction ne fonce. Un trait d'une seule section se dessine directement avec son opacité, puisque ses contours sont remplis ensemble ;
+  - le liseré : un calque où l'encre sélectionnée est élargie de 2 px de chaque côté, puis découpée, posé sous le premier trait sélectionné. Il reste donc juste sous une encre translucide.
+- **Éditeur** :
+  - `ink.ts` : les listes, `turnedHue`, `lighter`, `moreOpaque`. La luminosité repart du dixième le plus proche quand seul l'arrondi à 8 bits l'en écarte : sans ça, 10 crans vers le haut puis 10 vers le bas laissaient `#040404` au lieu du noir.
+  - `editor.ts` : `setInkKeyHeld`, `inkWheel`, `cutStroke`, `pickInk`, `background`. La molette suit d'abord une touche de l'encre, avant l'épaisseur et le zoom. Une coupe finit le trait au bout du pinceau et en commence un autre au même point, dans la même tenue de `²`. Rien ne change la sélection pendant que le bouton la tient.
+  - `main.ts` : `C`, `X`, `V` et la touche à gauche de `X` lues par leur place ; la pipette au relâchement de `C` si rien d'autre n'a eu lieu pendant l'appui ; `F.V` reste le miroir ; l'encre retenue (`zveceditor.ink`).
+
+**Vérifié dans le navigateur** (Chromium du panneau Browser, événements synthétiques, pixels lus dans le canvas) :
+- `C.scroll` deux crans vers soi : violet, message « ink purple, 100% », retenu par le navigateur ; la vue ne bouge pas ;
+- un trait violet et un rouge à leur couleur exacte, la page blanche autour ;
+- la pipette sur le trait violet ; `C` puis `Ctrl` ne prend rien ;
+- un trait noir à 50 % tracé en zoomant, 7 sections : un seul gris (127) d'un bout à l'autre ;
+- un trait bleu opaque et un rouge à 50 %, sélectionnés : 2 px de liseré, l'encre intacte dessous ;
+- `B.C.scroll` : page noire ; un trait blanc dessus, et le cadre hachuré lisible quand il devient un fond ;
+- `F.V` miroite toujours la vue ; la pastille suit le pointeur ;
+- le temps d'une image avec 300 traits de 80 points qui traversent l'écran : 25 ms opaques, 24 ms translucides d'une section, 129 ms translucides de deux sections chacun ;
+- aucune erreur.
+
+**À savoir** : chaque trait translucide de plusieurs sections coûte un calque à chaque image. 300 grands traits de ce genre à l'écran font 129 ms par image.
+
+**Contrôle par mutation** : 72 modifications volontaires, 71 tuées. Celle qui survit est équivalente : la borne basse de la luminosité, puisqu'une luminosité négative donne déjà du noir quand les canaux sont bornés. Au premier passage, 12 survivaient : une couleur sans ancres (`#ff00001`), un même trait recopié, un fond assez proche pour être dessiné tel quel, un point sur le bord, une luminosité loin d'un dixième, un noir translucide, un groupe sélectionné, deux touches de l'encre tenues ensemble, l'encre changée sans les touches pendant un trait, et le tour de la liste des pages. Les tests les couvrent maintenant. Le rendu n'a pas de tests unitaires : il est vérifié dans le navigateur.
+
+**Précisions du 2026-11-15** (deux encres, la preview, le survol, `C.rmb^`) :
+- `editor.ts` : `generalInk` à côté de `ink` (le pinceau), chacune avec sa place dans la liste ; `inkChange` dit ce qu'un cran fait à une encre. `pageFirst` retient que `B` était tenu au premier appui d'une touche de l'encre : c'est ce qui fait que `B.C.scroll` règle la page et pas `C.B.scroll`. Sans sélection, `changeObjectInRun` change l'objet sous le pointeur, une suite de crans sur le même objet étant une action. `paint` est `C.rmb^`. `pickInk` dit quelle encre a pris la couleur.
+- `render.ts` : `Scene.brush` (le disque du pinceau) et `Scene.swatch` (la pastille, à 20 px à droite et en dessous du pointeur), à la place de `brushOutline`.
+- `fabric-renderer.ts` : deux disques de l'encre, avec un contour gris de 1 px.
+- `main.ts` : un bouton pressé pendant que `C` est tenu empêche aussi la pipette ; les messages « brush ink », « ink » et « page » ; l'encre générale retenue (`zveceditor.generalInk`).
+
+**Vérifié dans le navigateur** (événements synthétiques passant par `main.ts`, pixels lus) :
+- en mode dessin, le disque noir de 20 px autour du pointeur et la pastille à côté ; `².C.scroll` vers l'écran quatre crans : rouge, message « brush ink: red, 100% » ; après `C^`, le disque et la pastille restent rouges ;
+- hors mode dessin, rien sans touche ; avec `C`, la pastille de l'encre générale ;
+- `C.scroll↓` au-dessus d'un trait noir, sans sélection : le trait devient orange, rien n'est sélectionné, la vue ne zoome pas, le pinceau reste noir ;
+- `C.rmb^` sur ce trait avec une encre générale rouge : le trait devient rouge, la vue ne bouge pas ; sur la page vide, la page devient rouge ;
+- `B.C^` ne prend rien ; `C^` prend pour l'encre générale (« ink: white, 100% » sur la page blanche), `².C^` pour le pinceau ;
+- aucune erreur.
+
+**Contrôle par mutation**, refait sur tout le code de la couleur : 98 modifications volontaires, 97 tuées ; la survivante est la même borne équivalente. Au premier passage, 10 survivaient. Deux conditions étaient inutiles et ont été retirées. Une a montré un vrai défaut : `B.C^` aurait pris la couleur, parce que la page disait `C` relâché avant de demander la pipette ; elle la demande maintenant avant. Les autres étaient des trous dans les tests : les deux encres chacune à sa place dans la liste, `C.B.X.scroll`, `B.C.W.C^.scroll`, `V.rmb`, `C.mmb`, le pointeur sorti pendant `C.rmb`, une touche relâchée pendant qu'une autre reste tenue.
+
+## Le dégradé d'encre : livraison (2026-11-22)
+
+Décisions dans « La couleur : décisions » (« En traçant, l'encre glisse »).
+
+- **Modèle et format** : `PlacedStroke.inks`, l'encre de chaque point de chaque section, seulement quand elle change le long du trait ; `ink` reste celle du premier point. Dans le format, `inks` est la liste des changements `[section, point, couleur, opacité]` le long du trait, lue strictement (rangée, dans les bornes). Le document `eurekanvas/stroke` ne change pas. `withPointInks` revient à une encre unie quand toutes sont pareilles ; `mixInks` mélange deux encres (rouge, vert, bleu et opacité en ligne droite ; un bout transparent prend la couleur de l'autre, sans opacité).
+- **Recorder** : `addPoint` dit ce qu'il a fait (`ignored`, `added`, `newSection`), pour que l'éditeur garde une encre par point, la jonction d'une nouvelle section reprenant l'encre du point d'avant. Il reste de la géométrie.
+- **Éditeur** : `startInkGlide` et `glidedStrokeInk`, sur le modèle de l'épaisseur ; `record` note l'encre de chaque point ; la coupe a disparu. `reinked` change chaque point d'un dégradé.
+- **Moteur** : `farPieces` coupe le contour lointain capsule par capsule ; `farAxis` donne l'axe d'une capsule près de l'écran, et où le milieu de l'écran est le long d'elle, exactement, pour un dégradé en petits nombres à toute profondeur. `inkAt` mélange les encres de la capsule touchée.
+- **Rendu** : un trait à dégradé est fait de morceaux, chaque suite de points de même encre d'une seule forme, chaque capsule entre deux encres avec un dégradé linéaire le long de son axe. Trois façons de les poser :
+  - opaque partout : directement sur la page, chaque morceau sur le précédent ;
+  - la même opacité partout : opaques sur un calque, posé avec cette opacité ;
+  - une opacité qui change : deux calques opaques, ce que la page garde (gris `1 − a` sur blanc, posé en « multiply ») et ce que l'encre ajoute (`couleur × a` sur noir, posé en « lighter ») : `page × (1 − a) + couleur × a`. Les morceaux se remplacent l'un l'autre au lieu d'additionner leur opacité, et les bords se mélangent bien.
+  - Un premier essai dessinait chaque morceau avec « copy » dans sa forme : à l'intérieur, l'opacité ne s'additionnait pas, mais au bord de chaque morceau les pixels perdaient de l'opacité, d'où des coutures plus claires et un dégradé de couleur à 89 %. Abandonné.
+  - Chaque capsule entre deux encres est posée deux fois : d'abord entière, son dégradé prolongé au-delà de ses points (ses bouts arrondis ont l'encre de leur point), puis son corps seul, le trapèze entre ses deux points, par-dessus. Sans ça, avec une brosse épaisse, le bout arrondi de chaque capsule recouvrait le dégradé de la précédente : un escalier (à 20 px, des points tous les 10 px et un rayon de 10 px). Le trapèze est toujours dans la capsule ; de loin, le morceau coupé à l'écran est recoupé en flottants entre les deux droites. Une découpe (`clip`) du canvas faisait la même chose, mais plus lentement.
+  - Les formes des morceaux et leurs dégradés sont gardés d'une image à l'autre.
+
+**Vérifié dans le navigateur** (événements synthétiques passant par `main.ts`, pixels lus) :
+- `².lmb.C.scroll` avec une brosse de 20 px : du noir à l'orange sur 60 px, régulier, le bleu à 0 partout ;
+- `².lmb.C.scroll` et `².lmb.V.scroll` ensemble, brosse de 20 px : noir à x = 300 (le point du cran), l'encre exacte du point suivant à x = 310, entre les deux à x = 305, aucun pas en arrière au milieu du trait comme près de son bord, et l'orange à 50 % sur blanc (`255,211,128`) au bout du glissement ;
+- un glissement de couleur dans un angle droit : aucun trou dans le coude ;
+- `².lmb.V.scroll` cinq crans, puis un zoom d'un niveau pendant le glissement (deux sections) : de 100 % à 50 % sans aucun creux, au milieu du trait comme à côté, puis un gris uniforme (128) ;
+- à 24 niveaux de profondeur, au milieu d'un glissement vers le violet : tout l'écran a la couleur exacte du point visé (`#400040`) ; au milieu d'un glissement vers l'orange à 50 % : `160,126,64`, l'orange à 75 % sur blanc ;
+- le temps d'une image, 100 traits de 80 points qui traversent l'écran : une encre, 8 ms ; deux glissements de couleur opaques chacun, 8 ms. Avec un calque, les mesures varient beaucoup d'un appel à l'autre, le panneau Browser étant caché : deux glissements de couleur à 50 %, 12 à 26 ms ; un glissement d'opacité et un de couleur, 20 à 120 ms. Pire cas, l'encre changeant à chaque point de chaque trait : 110 ms opaques, 265 à 313 ms quand l'opacité change. À juger à la main ;
+- aucune erreur.
+
+**Contrôle par mutation** : 67 modifications volontaires, toutes tuées. Au premier passage, 14 survivaient. Certaines ont montré du code inutile, retiré : une garde à l'écriture, les indices négatifs (l'ordre des changements les refuse déjà), la borne de section (celle du point la couvre), un cas de section d'un seul point, une branche du glissement et sa remise à zéro au début d'un trait. Les autres étaient des trous dans les tests : `inks` sans couleur, une entrée de 5 éléments, l'axe d'une capsule en diagonale, une capsule épaisse à côté d'une fine, un dégradé qui redevient noir et opaque, une brosse de 20 px, l'encre changée sans glissement avant le premier déplacement, un point que les flottants ne distinguent pas du précédent (à un million de pixels du début du trait), deux traits à la suite. Le rendu n'a pas de tests unitaires : il est vérifié dans le navigateur.
+
+**Pas vérifié** : Firefox, à essayer à la main (la pose en « multiply » et « lighter »).
+
+## `C.scroll` plus doux et `W` qui garde la couleur : livraison (2026-11-22)
+
+Décisions dans « La couleur : décisions » (« `C.scroll` en traçant glisse plus longtemps », « `W` garde la couleur de base »).
+
+- **`ink.ts`** : `inkGap(a, b)`, l'écart de deux encres de 0 à 1 ; `Tint` (teinte et saturation) et `tintOf` ; `lighter` et `turnedHue` prennent une teinte gardée.
+- **Éditeur** : `COLOR_GLIDE_STRETCH = 8` ; `startInkGlide(stretch)`, avec `colorGlideStretch()` pour `C` et la pipette, mesuré depuis l'encre du bout du trait. Chaque touche de l'encre est une étape `(encre, teinte) → (encre, teinte)` : `W` et `V` gardent la teinte, `C` et `X` prennent celle de la nouvelle couleur. Le pinceau, l'encre générale et la page ont chacun leur teinte ; les traits changés gardent la leur dans une `WeakMap` (une par trait d'une encre, une par point d'un dégradé, même quand tous ses points sont devenus blancs). `C.rmb^` donne aussi la teinte de l'encre générale.
+- **Stockage** : l'encre gardée par le navigateur s'écrit `{"color":"#ffffff","opacity":1,"hue":0,"saturation":1}` ; `parseStoredTint` la relit, et une encre gardée avant n'a pas de teinte : elle prend celle de sa couleur.
+
+**Vérifié dans le navigateur** (événements synthétiques, pixels lus) :
+- page noire, `².lmb.C.scroll` du noir au blanc : le rouge monte d'environ 21 par 20 px, régulier, sur environ 240 px. Le glissement commence au bout du trait, en retard sur le pointeur à cause de la corde ;
+- `².W.scroll` du rouge jusqu'au blanc (6 crans), puis 5 crans dans l'autre sens : « brush ink: red, 100% » ;
+- la même chose avec un rechargement de la page au blanc : de retour au rouge ;
+- aucune erreur.
+
+**Contrôle par mutation** : 56 modifications volontaires, 55 tuées. Au premier passage, 10 survivaient, toutes des trous dans les tests : l'écart avec une encre transparente d'un côté, le glissement de `C` depuis une autre encre que le noir, `V` qui garde la teinte, la teinte de la page après `B.C.scroll` et `B.X.scroll`, `C.rmb^` qui la donne à l'objet, la pipette de l'encre générale, un trait rendu blanc d'un seul cran, une saturation enregistrée qui n'est pas un nombre. La survivante est équivalente : `typeof hue === "number"`, que `Number.isFinite` couvre, ne sert qu'au typage.
+
+**Pas vérifié** : à la main.
+
+## Des intervalles de couleur unie : livraison (2026-11-22)
+
+Décisions dans « La couleur : décisions » (« Des intervalles de couleur unie »). Le format ne change pas ; sa spécification dit maintenant comment dessiner `inks` (chaque partie de l'encre de son second point, par-dessus les précédentes).
+
+- **Rendu** : `piecesOf` donne, pour chaque suite d'intervalles de même encre, une seule forme de cette encre, dans l'ordre du trait. Les trois façons de poser les morceaux restent (directement, un calque, deux calques « multiply » et « lighter ») : les morceaux se remplacent l'un l'autre, sans additionner leur opacité. Retirés : les dégradés linéaires et leur mémoire, la pose en deux temps (capsules entières, puis leurs corps), la découpe des corps vus de loin, et `farAxis` dans le moteur.
+- **Vu de loin** : `farPieces` gardait, quand tout l'écran est dans une capsule, la première qui le contient ; il garde maintenant la dernière, posée par-dessus. De loin, l'écran avait la couleur d'un intervalle plus ancien que celui qu'on voit de près.
+- **Pipette** : `inkAt` prend l'encre du dernier intervalle qui couvre le point, celle qu'on voit, ou celle du plus proche quand le bord le laisse juste dehors.
+
+**Vérifié dans le navigateur** (événements synthétiques, pixels lus) :
+- brosse de 35 px, `².lmb.C.scroll` du noir à l'orange : des marches de 4 niveaux tous les 9 à 10 px, unies, leur limite en arc (plus tôt au bord du trait qu'au milieu) ;
+- même brosse, `².lmb.V.scroll` de 100 % à 50 % : des marches d'environ 12 niveaux, sans aucun recouvrement plus foncé, puis un gris uniforme (128) ;
+- zoomé de 130 crans au milieu du glissement : tout l'écran a la couleur vue de près (`113,77,0`), après la correction de `farPieces` ;
+- aucune erreur.
+
+**Contrôle par mutation** (lignes changées du moteur) : 6 modifications, 5 tuées. La survivante retire le repli de la pipette sur l'intervalle le plus proche : il ne sert qu'à la limite des arrondis, quand le point visé est compté dans le trait mais juste hors de chaque capsule. Gardé par prudence, pas testé. Le rendu n'a pas de tests unitaires.
+
+**Pas vérifié** : à la main, ni dans Firefox.
+
+**Puis la limite droite, essayée et abandonnée** (le même jour, à sa demande ; il a préféré les tampons) :
+- **Rendu** : chaque suite d'intervalles de même encre est posée entière, puis, par-dessus toutes, les corps de ses intervalles (les trapèzes entre deux points, en une seule forme par suite). Vu de loin, chaque capsule coupée à l'écran a aussi son corps, `FarPiece.body`.
+- **Moteur** : `bodyPlanes`, les deux demi-plans en travers de l'axe d'une capsule à ses deux points, calculés exactement comme les bords de la capsule : la limite reste à la même place à toute profondeur. `farPieces` garde toutes les capsules qui touchent l'écran, dans l'ordre (le corps d'une capsule plus ancienne peut passer sur une capsule qui couvre tout l'écran) ; `FarPiece.whole` dit qu'une capsule couvre tout l'écran, et `farOutline` n'en rend alors qu'un polygone.
+- **Pipette** : l'encre du dernier corps qui couvre le point ; sinon, à un bout rond, celle de la dernière capsule qui le couvre ; sinon, de la plus proche.
+- **Vérifié dans le navigateur** : brosse de 35 px, les limites tombent au même x au milieu du trait et près de son bord ; le glissement d'opacité n'a aucun recouvrement plus foncé (au plus un pixel d'antialiasing de 2 niveaux sur une limite) ; de près puis à 130 crans de profondeur au même endroit, la même couleur ; à 140 crans, sur une limite rattrapée pas à pas, une droite verticale à la même place en haut, au milieu et en bas de l'écran, la bonne couleur de chaque côté ; aucune erreur.
+- **Contrôle par mutation** : 15 modifications des lignes changées du moteur, toutes tuées (le repli de la pipette sur la capsule la plus proche aussi, grâce au test du bout rond).
+
+**Retour au dégradé** (le même jour) : en traçant un arc noir uni et un arc qui glisse vers l'orange de la même façon, les bords extérieur et intérieur sont au même rayon au demi-pixel près : le contour n'avait pas changé, seules les marches de couleur donnaient l'aspect bosselé. Le code est revenu exactement au rendu de « Le dégradé d'encre : livraison » (capsules entières, dégradé prolongé, puis leurs corps ; `farAxis` ; `inkAt` qui mélange) ; le glissement plus long de `C` et la mémoire de `W` restent. Les 67 mutations du dégradé ont été relancées : 62 tuées, les 5 autres visaient des lignes de l'éditeur réécrites depuis (couvertes par les mutations de la mémoire de `W`). En fait, ce qu'il voyait « bumpy » venait du stylo brut (`S`), pas de la couleur.
+
+**Les coutures entre les corps** (le même jour, d'après sa capture : de fines lignes plus orange en travers d'un trait épais qui glisse du jaune vers l'orange) : là où deux corps se touchent, chacun ne couvre qu'une partie des pixels de leur bord commun (l'antialiasing), et ce qui est dessous transparaît : avec une brosse épaisse, le bout rond d'une capsule plus loin dans le glissement, d'une encre plus avancée. Chaque corps déborde maintenant d'environ un pixel (`BODY_OVERLAP`) sur ses voisins, le long de son axe, là où les dégradés se rejoignent ; pas aux bouts d'une section, où il dépasserait de l'encre. De près, le pixel est pris en puissances de deux des unités de la section, pour garder les formes pendant un zoom ; de loin, il est ajouté à la bande coupée en flottants.
+- **Vérifié dans le navigateur** : brosse de 107 px, du jaune en tournant la teinte tous les 5 points, le long de 6 droites parallèles au trait : avant, 250 pics de plus de 3 niveaux (jusqu'à 8,5) sur 6 222 mesures ; après, aucun (au plus 1,5), opaque comme à 50 %. Vu à 130 crans de profondeur : uni, sans erreur.
+- **Les rayons dans les virages** (déjà là avant, réglés ensuite à sa demande) : dans un virage serré, avec une brosse épaisse et une encre qui change vite, le coin extérieur montrait des rayons. Aucun corps ne couvre ce coin : on y voyait les bouts ronds des capsules suivantes, chacun de son encre. À chaque point entre deux capsules dont l'une change d'encre, le coin est maintenant posé de l'encre du point, entre les deux corps, dans l'ordre du trait : le secteur de son disque entre les droites en travers des deux capsules, chacune décalée d'environ un pixel dans son corps (`cornerShape`). L'encre du point est aussi celle des bouts des deux corps qui l'encadrent : pas de couture. De loin, le même coin est le bout rond de la capsule suivante, coupé en flottants derrière la droite en travers d'elle et au-delà de celle en travers de la précédente.
+- **Vérifié dans le navigateur** : un V de 107 px de brosse, la teinte tournant tous les 4 points, mesuré à 8, 16, 24 et 32 px à l'intérieur du bord extérieur : avant, 80 pics (jusqu'à 11 niveaux) sur 948 mesures ; après, aucun (au plus 1,5), opaque comme à 50 %. Le trait droit de la capture reste sans couture. Zoomé dans le coin jusqu'à voir le bord du trait de loin : un dégradé régulier, sans erreur. Le temps d'une image n'a pas été mesuré : un coin ajoute une forme par point dans les traits qui changent d'encre.
+- **Reste** : sur le côté intérieur d'un V, les deux branches se recouvrent : on voit la limite où la seconde passe sur la première, comme avec un vrai pinceau.
 
 ## Critères de réussite du tronçon
 

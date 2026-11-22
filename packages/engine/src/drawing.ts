@@ -13,8 +13,86 @@ export interface Group {
   readonly transform?: Transform;
 }
 
-/** A stroke as an object of a drawing: it keeps the coordinates it was drawn with, and its transform places it. */
-export type PlacedStroke = Stroke & { readonly transform?: Transform };
+/** How a stroke is drawn: its colour, `#rrggbb` in lowercase or `transparent`, and its opacity, from 0 to 1. */
+export interface Ink {
+  readonly color: string;
+  readonly opacity: number;
+}
+
+/** The ink of a stroke that does not say: black, fully opaque. */
+export const DEFAULT_INK: Ink = { color: "#000000", opacity: 1 };
+
+/** The colour of the page when a drawing does not say. */
+export const DEFAULT_BACKGROUND = "#ffffff";
+
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+
+/** Whether a value is a colour of a page: `#rrggbb`, in either case. */
+export function isPageColor(value: unknown): value is string {
+  return typeof value === "string" && HEX_COLOR.test(value);
+}
+
+/** Whether a value is a colour of ink: a colour of a page, or `transparent`. */
+export function isInkColor(value: unknown): value is string {
+  return value === "transparent" || isPageColor(value);
+}
+
+/** Whether a value is an opacity: a number from 0 to 1. */
+export function isOpacity(value: unknown): value is number {
+  return typeof value === "number" && value >= 0 && value <= 1;
+}
+
+/**
+ * A stroke as an object of a drawing: it keeps the coordinates it was drawn with, its transform places it, and its
+ * ink says how it is drawn (`DEFAULT_INK` without one). When the ink changes along the stroke, `inks` gives the ink of
+ * each point of each section, and `ink` is the one of its first point.
+ */
+export type PlacedStroke = Stroke & { readonly transform?: Transform; readonly ink?: Ink; readonly inks?: readonly (readonly Ink[])[] };
+
+/** The ink of a stroke; of its first point when the ink changes along it. */
+export function inkOf(stroke: PlacedStroke): Ink {
+  return stroke.ink ?? DEFAULT_INK;
+}
+
+export function sameInk(a: Ink, b: Ink): boolean {
+  return a.color === b.color && a.opacity === b.opacity;
+}
+
+/** The same stroke with one ink all along. */
+export function withInk(stroke: PlacedStroke, ink: Ink): PlacedStroke {
+  const { inks: _, ...uniform } = stroke;
+  return { ...uniform, ink };
+}
+
+/**
+ * The same stroke with an ink at each point of each section (given in the same order as the points); with a single
+ * ink when they are all the same.
+ */
+export function withPointInks(stroke: PlacedStroke, inks: readonly (readonly Ink[])[]): PlacedStroke {
+  const first = inks[0]?.[0] ?? inkOf(stroke);
+  const varies = inks.some((section) => section.some((ink) => !sameInk(ink, first)));
+  return varies ? { ...withInk(stroke, first), inks } : withInk(stroke, first);
+}
+
+function channels(color: string): [number, number, number] {
+  const value = Number.parseInt(color.slice(1), 16);
+  return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+}
+
+/**
+ * The ink between `a` (at `t` = 0) and `b` (at `t` = 1), mixed directly: its red, its green, its blue and its opacity
+ * each go in a straight line. A transparent end has the colour of the other one, with no opacity.
+ */
+export function mixInks(a: Ink, b: Ink, t: number): Ink {
+  if (t <= 0) return a;
+  if (t >= 1) return b;
+  if (a.color === "transparent" && b.color === "transparent") return a;
+  const [from, fromOpacity] = a.color === "transparent" ? [b.color, 0] : [a.color, a.opacity];
+  const [to, toOpacity] = b.color === "transparent" ? [a.color, 0] : [b.color, b.opacity];
+  const [p, q] = [channels(from), channels(to)];
+  const hex = p.map((channel, i) => Math.round(channel + ((q[i] as number) - channel) * t).toString(16).padStart(2, "0")).join("");
+  return { color: `#${hex}`, opacity: fromOpacity + (toOpacity - fromOpacity) * t };
+}
 
 /** An object of a drawing: a stroke, or a group of objects. */
 export type Item = PlacedStroke | Group;
@@ -33,10 +111,12 @@ export function itemStrokes(item: Item): Stroke[] {
   return isGroup(item) ? item.items.flatMap(itemStrokes) : [item];
 }
 
-/** A whole drawing: its objects, in drawing order, and the view it was saved with. */
+/** A whole drawing: its objects, in drawing order, the view it was saved with, and the colour of its page. */
 export interface Drawing {
   readonly items: readonly Item[];
   readonly view: Camera;
+  /** `#rrggbb` in lowercase; `DEFAULT_BACKGROUND` without one. */
+  readonly background?: string;
 }
 
 /** The plain-data form of a transform: exact points as text, as in a stroke. */
@@ -49,8 +129,19 @@ export interface TransformJSON {
   readonly mirror: boolean;
 }
 
-/** The plain-data form of an object: a stroke document, or a group, either with an optional transform. */
-export type ItemJSON = (StrokeJSON | { readonly group: readonly ItemJSON[] }) & { readonly transform?: TransformJSON };
+/** Where the ink of a stroke changes: `[section, point, color, opacity]`, from that point on. */
+export type InkChangeJSON = readonly [number, number, string, number];
+
+/**
+ * The plain-data form of an object: a stroke document with its ink (and where it changes along the stroke), or a
+ * group, either with an optional transform.
+ */
+export type ItemJSON = (
+  | (StrokeJSON & { readonly color?: string; readonly opacity?: number; readonly inks?: readonly InkChangeJSON[] })
+  | { readonly group: readonly ItemJSON[] }
+) & {
+  readonly transform?: TransformJSON;
+};
 
 /** The plain-data form of a drawing, ready for `JSON.stringify`. Specified in docs/drawing-format.md. */
 export interface DrawingJSON {
@@ -66,6 +157,8 @@ export interface DrawingJSON {
     readonly mirror: boolean;
   };
   readonly items: readonly ItemJSON[];
+  /** Optional when read: white by default. */
+  readonly background?: string;
 }
 
 function pointToJSON(p: Point): { x: string; y: string } {
@@ -73,7 +166,24 @@ function pointToJSON(p: Point): { x: string; y: string } {
 }
 
 function itemToJSON(item: Item): ItemJSON {
-  const json: ItemJSON = isGroup(item) ? { group: item.items.map(itemToJSON) } : strokeToJSON(item);
+  let json: ItemJSON;
+  if (isGroup(item)) {
+    json = { group: item.items.map(itemToJSON) };
+  } else {
+    const ink = item.ink;
+    json = ink === undefined ? strokeToJSON(item) : { ...strokeToJSON(item), color: ink.color, opacity: ink.opacity };
+    if (item.inks !== undefined) {
+      const changes: InkChangeJSON[] = [];
+      let previous = inkOf(item);
+      item.inks.forEach((section, s) =>
+        section.forEach((each, p) => {
+          if (!sameInk(each, previous)) changes.push([s, p, each.color, each.opacity]);
+          previous = each;
+        }),
+      );
+      json = { ...json, inks: changes };
+    }
+  }
   const t = item.transform;
   if (t === undefined) return json;
   const { zLevel, factor, angle, mirror } = t;
@@ -82,12 +192,13 @@ function itemToJSON(item: Item): ItemJSON {
 
 export function drawingToJSON(drawing: Drawing): DrawingJSON {
   const { center, zLevel, factor, angle, mirror } = drawing.view;
-  return {
+  const json: DrawingJSON = {
     format: DRAWING_FORMAT,
     version: DRAWING_FORMAT_VERSION,
     view: { center: { x: dyadicToString(center.x), y: dyadicToString(center.y) }, zLevel, factor, angle, mirror },
     items: drawing.items.map(itemToJSON),
   };
+  return drawing.background === undefined ? json : { ...json, background: drawing.background };
 }
 
 function fail(message: string): never {
@@ -98,12 +209,51 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function readStroke(raw: unknown, name: string): Stroke {
+function readStroke(raw: unknown, name: string): PlacedStroke {
+  let stroke: Stroke;
   try {
-    return strokeFromJSON(raw);
+    stroke = strokeFromJSON(raw);
   } catch (error) {
     return fail(`${name}: ${error instanceof Error ? error.message : String(error)}`);
   }
+  if (!isRecord(raw) || (raw["color"] === undefined && raw["opacity"] === undefined && raw["inks"] === undefined)) return stroke;
+  const color = raw["color"] ?? DEFAULT_INK.color;
+  const opacity = raw["opacity"] ?? DEFAULT_INK.opacity;
+  if (!isInkColor(color)) fail(`the color of ${name} must be "#rrggbb" or "transparent"`);
+  if (!isOpacity(opacity)) fail(`the opacity of ${name} must be a number from 0 to 1`);
+  const ink = { color: color.toLowerCase(), opacity };
+  const rawChanges = raw["inks"];
+  if (rawChanges === undefined) return withInk(stroke, ink);
+  if (!Array.isArray(rawChanges)) fail(`the inks of ${name} must be an array`);
+  // each change: [section, point, color, opacity], after the one before along the stroke
+  let [lastSection, lastPoint] = [0, 0];
+  const changes = (rawChanges as unknown[]).map((change, k) => {
+    const where = `change ${k} of the inks of ${name}`;
+    if (!Array.isArray(change) || change.length !== 4) fail(`${where} must be [section, point, color, opacity]`);
+    const [section, point, changeColor, changeOpacity] = change as unknown[];
+    if (!Number.isInteger(section) || !Number.isInteger(point)) fail(`${where} needs whole numbers for its section and its point`);
+    const [s, p] = [section as number, point as number];
+    // after the one before (or the first point, whose ink is the one of the stroke): never before the stroke
+    if (s < lastSection || (s === lastSection && p <= lastPoint)) fail(`${where} must come after the one before, along the stroke`);
+    if (p >= (stroke.sections[s]?.points.length ?? 0)) fail(`${where} is not a point of the stroke`); // a section that is not there has no point
+    [lastSection, lastPoint] = [s, p];
+    if (!isInkColor(changeColor)) fail(`${where} needs a color "#rrggbb" or "transparent"`);
+    if (!isOpacity(changeOpacity)) fail(`${where} needs an opacity from 0 to 1`);
+    return { s, p, ink: { color: changeColor.toLowerCase(), opacity: changeOpacity } };
+  });
+  let current = ink;
+  let next = 0;
+  const inks = stroke.sections.map((section, s) =>
+    section.points.map((_, p) => {
+      const change = changes[next];
+      if (change !== undefined && change.s === s && change.p === p) {
+        current = change.ink;
+        next += 1;
+      }
+      return current;
+    }),
+  );
+  return withPointInks(withInk(stroke, ink), inks);
 }
 
 function readPoint(raw: unknown, name: string): Point {
@@ -161,6 +311,8 @@ export function drawingFromJSON(json: unknown): Drawing {
   if (typeof angle !== "number" || !Number.isFinite(angle)) fail("the angle of the view must be a finite number");
   const mirror = view["mirror"] ?? false;
   if (typeof mirror !== "boolean") fail("the mirror of the view must be true or false");
+  const background = json["background"];
+  if (background !== undefined && !isPageColor(background)) fail('the background must be "#rrggbb"');
 
   let items: Item[];
   if (version === 1) {
@@ -174,5 +326,6 @@ export function drawingFromJSON(json: unknown): Drawing {
   }
 
   const exactCenter = { x: dyadicFromString(center["x"]), y: dyadicFromString(center["y"]) };
-  return { items, view: createCamera({ center: exactCenter, zLevel, factor, angle, mirror }) }; // brings the factor into [1, 2), the angle into [0, 360)
+  const camera = createCamera({ center: exactCenter, zLevel, factor, angle, mirror }); // brings the factor into [1, 2), the angle into [0, 360)
+  return background === undefined ? { items, view: camera } : { items, view: camera, background: background.toLowerCase() };
 }

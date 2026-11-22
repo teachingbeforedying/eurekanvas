@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buttonChanges, describePen, drawingFileName, nextPen, parseStoredBrushWidth, parseStoredPen, stepPen } from "./controls";
+import { DEFAULT_INK } from "@eurekanvas/engine";
+import { buttonChanges, describePen, drawingFileName, nextPen, parseStoredBrushWidth, parseStoredInk, parseStoredPen, parseStoredTint, stepPen } from "./controls";
 import { DEFAULT_BRUSH_WIDTH, DEFAULT_LAG, DEFAULT_PEN, DEFAULT_ROPE_LENGTH, LAG_TIMES, type Pen, ROPE_LENGTHS } from "./editor";
 
 describe("buttonChanges", () => {
@@ -101,5 +102,26 @@ describe("parseStoredBrushWidth", () => {
     expect(parseStoredBrushWidth("12.5")).toBe(12.5);
     expect(parseStoredBrushWidth("0.5")).toBe(0.5);
     for (const stored of [null, "", "  ", "0", "-4", "wide", "Infinity", "NaN"]) expect(parseStoredBrushWidth(stored)).toBe(DEFAULT_BRUSH_WIDTH);
+  });
+});
+
+describe("parseStoredInk", () => {
+  it("reads a colour and an opacity, and gives black ink for anything else", () => {
+    expect(parseStoredInk('{"color":"#ff0000","opacity":0.5}')).toEqual({ color: "#ff0000", opacity: 0.5 });
+    expect(parseStoredInk('{"color":"#00FF7F","opacity":1}')).toEqual({ color: "#00ff7f", opacity: 1 });
+    expect(parseStoredInk('{"color":"transparent","opacity":0}')).toEqual({ color: "transparent", opacity: 0 });
+    for (const stored of [null, "", "red", "{}", '{"color":"red","opacity":1}', '{"color":"#ff0000","opacity":2}', '{"color":"#ff0000"}', "[1]"]) {
+      expect(parseStoredInk(stored)).toEqual(DEFAULT_INK);
+    }
+  });
+});
+
+describe("parseStoredTint", () => {
+  it("reads the hue and the saturation kept with an ink, and nothing for anything else", () => {
+    expect(parseStoredTint('{"color":"#ffffff","opacity":1,"hue":240,"saturation":1}')).toEqual({ hue: 240, saturation: 1 });
+    expect(parseStoredTint('{"hue":0,"saturation":0}')).toEqual({ hue: 0, saturation: 0 });
+    for (const stored of [null, "", "red", "{}", "[1]", '{"color":"#ff0000","opacity":1}', '{"hue":"0","saturation":1}', '{"hue":0,"saturation":2}', '{"hue":0,"saturation":-0.1}', '{"hue":0}', '{"saturation":1}', '{"hue":1e999,"saturation":1}', '{"hue":0,"saturation":"1"}', '{"hue":0,"saturation":null}']) {
+      expect(parseStoredTint(stored)).toBeUndefined();
+    }
   });
 });

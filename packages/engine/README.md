@@ -18,21 +18,23 @@ at any zoom depth, objects, z-index, save and load.
 
 - `src/outline.ts`: the outline of a stroke whose thickness changes from point to point (the union of tapered
   capsules), as plain path commands.
-- `src/drawing.ts`: the objects of a drawing (strokes and nested groups, each with an optional transform) and
-  its JSON form (specified in [docs/drawing-format.md](../../docs/drawing-format.md)).
+- `src/drawing.ts`: the objects of a drawing (strokes and nested groups, each with an optional transform; a stroke
+  with its ink, a colour and an opacity), the colour of its page, and its JSON form (specified in
+  [docs/drawing-format.md](../../docs/drawing-format.md)).
 - `src/transform.ts`: where an object is placed: a similarity (turn, scale, mirror) around an exact pivot near
   the object, then an exact position; and what keeps a held object as it looks on the screen when the view changes.
-- `src/placement.ts`: the sections of an object where its transforms put them, and their projection to the
-  screen.
+- `src/placement.ts`: the sections of an object where its transforms put them, with the ink of their stroke, and
+  their projection to the screen.
 - `src/part.ts`: a part of an object (an object inside a group): where it is in the world, how to change or
   remove it without breaking its groups, and which one is under a point of the screen.
 - `src/render.ts`: the `Renderer` interface a drawing library implements, the `Scene` it draws (selection
   included), and `selectDrawableSections`, which chooses what is worth drawing for a camera.
 - `src/far.ts`: the outline on the screen of a section too large for a canvas, which computes in single
-  precision: its edges are exact at any depth and clipped to the screen.
+  precision: its edges are exact at any depth and clipped to the screen, capsule by capsule when its ink changes
+  along it.
 - `src/hit.ts`: the objects under a point of the screen (what is drawn there), and the objects in a rectangle
   that may follow a turned or mirrored view, compared exactly at any depth. Ink thicker than the screen is a
-  background: it cannot be taken.
+  background: it cannot be taken. Also the ink drawn under a point, for a pipette.
 
 Design notes and measurements: [docs/noyau.md](../../docs/noyau.md).
 

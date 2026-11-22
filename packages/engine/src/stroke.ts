@@ -112,29 +112,34 @@ export class StrokeRecorder {
    * thickness of `width` local units of that level.
    * A point at the same position as the previous one is ignored (pointer events often repeat, and zooming
    * without moving must not add anything), whatever its width.
+   *
+   * Returns how the points of the stroke changed, for whoever keeps something for each of them: `ignored`; `added`,
+   * one point at the end of the last section (or the first point of all); `newSection`, two points: a new section
+   * that starts with the junction (the same point as the end of the previous one), then the point.
    */
-  addPoint(point: Point, zLevel: number, width = 1): void {
+  addPoint(point: Point, zLevel: number, width = 1): "ignored" | "added" | "newSection" {
     if (!Number.isInteger(zLevel)) throw new RangeError(`zLevel must be an integer, got ${zLevel}`);
     assertWidth(width);
 
     const open = this.open;
     if (open === null) {
       this.open = { anchor: point, zLevel, points: [{ x: 0, y: 0, width }] };
-      return;
+      return "added";
     }
 
     if (open.zLevel === zLevel) {
       const offset = localOffset(point, open.anchor, zLevel);
       const last = open.points[open.points.length - 1] as LocalPoint;
-      if (offset.x !== last.x || offset.y !== last.y) open.points.push({ ...offset, width });
-      return;
+      if (offset.x === last.x && offset.y === last.y) return "ignored";
+      open.points.push({ ...offset, width });
+      return "added";
     }
 
     // The level changed: the new section starts exactly where the previous one ended.
     const last = open.points[open.points.length - 1] as LocalPoint;
     const junction = pointWorld(open, open.points.length - 1);
     const offset = localOffset(point, junction, zLevel);
-    if (offset.x === 0 && offset.y === 0) return; // still on the junction: wait for a real move
+    if (offset.x === 0 && offset.y === 0) return "ignored"; // still on the junction: wait for a real move
     const junctionWidth = convertWidth(last.width, open.zLevel, zLevel);
     this.closed.push(open);
     this.open = {
@@ -142,16 +147,17 @@ export class StrokeRecorder {
       zLevel,
       points: [{ x: 0, y: 0, width: junctionWidth }, { ...offset, width }],
     };
+    return "newSection";
   }
 
   /**
    * Adds a point given on the screen, using the camera as it is right now. `widthPixels` is the thickness
-   * of the stroke on the screen at this moment.
+   * of the stroke on the screen at this moment. Returns what `addPoint` returns.
    */
-  addScreenPoint(camera: Camera, viewport: Viewport, p: ScreenPoint, widthPixels = 1): void {
+  addScreenPoint(camera: Camera, viewport: Viewport, p: ScreenPoint, widthPixels = 1): "ignored" | "added" | "newSection" {
     assertWidth(widthPixels);
     // a local unit is `camera.factor` pixels on the screen right now
-    this.addPoint(screenToWorld(camera, viewport, p), camera.zLevel, widthPixels / camera.factor);
+    return this.addPoint(screenToWorld(camera, viewport, p), camera.zLevel, widthPixels / camera.factor);
   }
 
   /** A snapshot of the stroke. It does not change when more points are added afterwards. */

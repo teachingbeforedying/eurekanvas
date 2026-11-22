@@ -515,3 +515,17 @@ describe("JSON form", () => {
     }
   });
 });
+
+describe("what StrokeRecorder.addPoint did", () => {
+  it("says whether a point was added, ignored, or began a new section with the junction", () => {
+    const recorder = new StrokeRecorder();
+    const p = (x: number) => ({ x: fromNumber(x), y: fromNumber(0) });
+    expect(recorder.addPoint(p(0), 0)).toBe("added");
+    expect(recorder.addPoint(p(1), 0)).toBe("added");
+    expect(recorder.addPoint(p(1), 0)).toBe("ignored");
+    expect(recorder.addPoint(p(1), 1)).toBe("ignored"); // on the junction, at another level
+    expect(recorder.addPoint(p(1.5), 1)).toBe("newSection");
+    expect(recorder.addPoint(p(2), 1)).toBe("added");
+    expect(recorder.stroke.sections.map((section) => section.points.length)).toEqual([2, 3]);
+  });
+});

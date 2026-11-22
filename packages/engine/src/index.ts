@@ -36,16 +36,28 @@ export {
   type Drawing,
   type DrawingJSON,
   type Group,
+  type Ink,
+  type InkChangeJSON,
   type Item,
   type ItemJSON,
   type PlacedStroke,
   type TransformJSON,
+  DEFAULT_BACKGROUND,
+  DEFAULT_INK,
   DRAWING_FORMAT,
   DRAWING_FORMAT_VERSION,
   drawingFromJSON,
   drawingToJSON,
+  inkOf,
   isGroup,
+  isInkColor,
+  isOpacity,
+  isPageColor,
   itemStrokes,
+  mixInks,
+  sameInk,
+  withInk,
+  withPointInks,
   withTransform,
 } from "./drawing";
 export {
@@ -66,6 +78,7 @@ export {
 export {
   type PlacedSection,
   type SectionProjection,
+  localPointOf,
   localToScreen,
   placeSection,
   placedAlone,
@@ -74,7 +87,7 @@ export {
   samePlace,
 } from "./placement";
 export { type Part, insertedIn, partOf, pathAt, replacedPart } from "./part";
-export { farOutline } from "./far";
+export { type FarPiece, farAxis, farOutline, farPieces } from "./far";
 export { type OutlinePoint, type PathCommand, strokeOutline } from "./outline";
 export {
   type DrawableSection,
@@ -95,6 +108,7 @@ export {
   type WorldBounds,
   boundsFromCorners,
   boundsOf,
+  inkAt,
   isBackground,
   itemBounds,
   itemFrame,

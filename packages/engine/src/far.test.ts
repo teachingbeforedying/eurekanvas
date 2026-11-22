@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type Camera, type Point, type ScreenPoint, type Viewport, createCamera, worldToScreen } from "./camera";
 import { add, dyadic, fromNumber, shift } from "./dyadic";
-import { farOutline } from "./far";
+import { farAxis, farOutline, farPieces } from "./far";
 import type { PathCommand } from "./outline";
 import { type PlacedSection, placeSection, placedAlone } from "./placement";
 import { type LocalPoint, type Section, StrokeRecorder, pointWorld } from "./stroke";
@@ -323,5 +323,51 @@ describe("farOutline", () => {
         expect(inked(outline, p)).toBe(distance < 0);
       }
     }
+  });
+});
+
+describe("farPieces and farAxis", () => {
+
+  it("cut the ink capsule by capsule, each piece with its capsule, the same ink as farOutline", () => {
+    const zigzag = placedAlone(section([[0, 0, 2], [100, 0, 2], [200, 0, 2]]));
+    for (const level of DEPTHS) {
+      // the joint at (100, 0), seen from above its edge: both capsules are on the screen
+      const camera = deep(pt(100, 1), level, 0, 100);
+      const pieces = farPieces(zigzag, camera, viewport);
+      expect(pieces.map((piece) => piece.capsule)).toEqual([0, 1]);
+      expect(farOutline(zigzag, camera, viewport)).toEqual(pieces.flatMap((piece) => piece.commands));
+      // inside the ink: the whole screen, from the first capsule that holds it
+      expect(farPieces(zigzag, deep(pt(150, 0), level), viewport).map((piece) => piece.capsule)).toEqual([1]);
+    }
+  });
+
+
+  it("give the axis of a capsule near the screen, and where the middle of the screen is along it, at any depth", () => {
+    const line = placedAlone(section([[0, 0, 2], [100, 0, 2], [100, 100, 2]]));
+    for (const level of DEPTHS) {
+      const along = farAxis(line, deep(pt(25, 0), level), viewport, 0);
+      expect((along.tFrom + along.tTo) / 2).toBeCloseTo(0.25, 12);
+      expect(along.tTo - along.tFrom).toBeLessThan(1e-4); // the capsule is millions of pixels long: the ink is the same across the screen
+      expect(along.from.y).toBeCloseTo(360, 9);
+      expect(along.to.x).toBeGreaterThan(along.from.x);
+      const down = farAxis(line, deep(pt(100, 75), level), viewport, 1);
+      expect((down.tFrom + down.tTo) / 2).toBeCloseTo(0.75, 12);
+      expect(down.to.y).toBeGreaterThan(down.from.y);
+      expect(down.from.x).toBeCloseTo(640, 9);
+    }
+    // close up, the screen sees the ink change across it: a capsule of 1000 pixels, its middle on the middle of the screen
+    const near = farAxis(placedAlone(section([[0, 0, 2], [1000, 0, 2]])), deep(pt(500, 0), 0), viewport, 0);
+    const reach = Math.hypot(640, 360) + 2;
+    expect(near.from).toEqual({ x: 640 - reach, y: 360 });
+    expect(near.to).toEqual({ x: 640 + reach, y: 360 });
+    expect(near.tFrom).toBeCloseTo(0.5 - reach / 1000, 12);
+    expect(near.tTo).toBeCloseTo(0.5 + reach / 1000, 12);
+    // along a diagonal: the two points are as far from the middle as the screen goes
+    const slanted = farAxis(placedAlone(section([[0, 0, 2], [1000, 1000, 2]])), deep(pt(500, 500), 0), viewport, 0);
+    expect(Math.hypot(slanted.to.x - 640, slanted.to.y - 360)).toBeCloseTo(reach, 9);
+    expect(slanted.to.x - 640).toBeCloseTo(reach / Math.SQRT2, 9);
+    expect(slanted.from.y - 360).toBeCloseTo(-reach / Math.SQRT2, 9);
+    // a point alone: no axis
+    expect(farAxis(placedAlone(section([[0, 0, 2]])), deep(pt(0, 0), 20), viewport, 0)).toEqual({ from: { x: 640, y: 360 }, to: { x: 640, y: 360 }, tFrom: 0, tTo: 0 });
   });
 });

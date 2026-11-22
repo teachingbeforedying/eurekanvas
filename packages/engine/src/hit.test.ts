@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { ORIGIN, type Point, type Viewport, createCamera, screenToWorld } from "./camera";
-import { type Item, withTransform } from "./drawing";
+import { DEFAULT_INK, type Item, withInk, withPointInks, withTransform } from "./drawing";
 import { type Dyadic, add, fromNumber, shift } from "./dyadic";
 import {
   boundsFromCorners,
   boundsOf,
+  inkAt,
   isBackground,
   itemBounds,
   itemsAt,
@@ -343,5 +344,74 @@ describe("backgrounds", () => {
     expect(isBackground({ sections: [] }, view(9))).toBe(false);
     expect(isBackground({ items: [line, stroke([[0, 0], [1, 0]], 0, 0.01)] }, view(9))).toBe(false); // the thin stroke is an object
     expect(isBackground({ items: [line, line] }, view(9))).toBe(true);
+  });
+});
+
+describe("inkAt", () => {
+  const red = { color: "#ff0000", opacity: 1 };
+  const blue = { color: "#0000ff", opacity: 0.5 };
+
+  it("gives the ink of the topmost stroke under the point, inside groups too", () => {
+    const below = withInk(stroke([[0, 0], [100, 0]], 0, 10), red); // 5 pixels on each side of y = 0
+    const above = withInk(stroke([[50, -50], [50, 50]], 0, 10), blue);
+    expect(inkAt([below, above], camera, viewport, { x: 690, y: 360 })).toEqual(blue);
+    expect(inkAt([below, above], camera, viewport, { x: 660, y: 360 })).toEqual(red);
+    expect(inkAt([{ items: [above, below] }], camera, viewport, { x: 690, y: 360 })).toEqual(red); // the last of a group is on top
+    expect(inkAt([below], camera, viewport, { x: 660, y: 365 })).toEqual(red);
+    expect(inkAt([below], camera, viewport, { x: 660, y: 366 })).toBeNull();
+    expect(inkAt([stroke([[0, 0], [100, 0]], 0, 10)], camera, viewport, { x: 660, y: 360 })).toEqual(DEFAULT_INK);
+    expect(inkAt([], camera, viewport, { x: 660, y: 360 })).toBeNull();
+  });
+
+  it("finds a stroke where its object places it", () => {
+    // turned by 90°: (x, y) is at (-y, x), so the line goes down from the origin
+    const turned = withTransform(withInk(stroke([[0, 0], [100, 0]], 0, 10), red), createTransform({ origin: pt(0, 0), angle: 90 }));
+    expect(inkAt([turned], camera, viewport, { x: 640, y: 410 })).toEqual(red);
+    expect(inkAt([turned], camera, viewport, { x: 690, y: 360 })).toBeNull();
+    const mirrored = withTransform(withInk(stroke([[0, 20], [100, 20]], 0, 10), red), createTransform({ origin: pt(0, 0), mirror: true, factor: 1.5 }));
+    expect(inkAt([mirrored], camera, viewport, { x: 690, y: 330 })).toEqual(red); // y = -30
+    expect(inkAt([mirrored], camera, viewport, { x: 690, y: 390 })).toBeNull();
+  });
+
+  it("takes a background too, its edge exactly where it is at any depth", () => {
+    const line = withInk(stroke([[-100, 0], [100, 0]], 0, 2), red); // its edge is at y = 1
+    for (const zLevel of [20, 300, 1000]) {
+      const deep = createCamera({ center: pt(0, 1), zLevel });
+      expect(itemsAt([line], deep, viewport, { x: 640, y: 350 })).toEqual([]);
+      expect(inkAt([line], deep, viewport, { x: 640, y: 350 })).toEqual(red);
+      expect(inkAt([line], deep, viewport, { x: 640, y: 359 })).toEqual(red);
+      expect(inkAt([line], deep, viewport, { x: 640, y: 361 })).toBeNull();
+      expect(inkAt([line], deep, viewport, { x: 640, y: 360 })).toEqual(red); // on the edge itself
+    }
+    // a background close enough to be drawn as it is: 1024 pixels thick
+    const near = createCamera({ zLevel: 9 });
+    expect(itemsAt([line], near, viewport, { x: 640, y: 360 })).toEqual([]);
+    expect(inkAt([line], near, viewport, { x: 640, y: 360 })).toEqual(red);
+    expect(inkAt([line], near, viewport, { x: 640, y: 359 + 512 })).toEqual(red);
+  });
+});
+
+describe("inkAt on a stroke whose ink changes along it", () => {
+  it("mixes the inks of the capsule hit, where the point is along it, near and far", () => {
+    const [black, white] = [{ color: "#000000", opacity: 1 }, { color: "#ffffff", opacity: 0.5 }];
+    const line = stroke([[0, 0], [100, 0], [200, 0]], 0, 10);
+    const graded = withPointInks(line, [[black, white, white]]);
+    expect(inkAt([graded], camera, viewport, { x: 640, y: 360 })).toEqual(black);
+    expect(inkAt([graded], camera, viewport, { x: 690, y: 362 })).toEqual({ color: "#808080", opacity: 0.75 });
+    expect(inkAt([graded], camera, viewport, { x: 790, y: 360 })).toEqual(white);
+    // seen from very deep, at x = 25: a quarter of the way
+    const deep = createCamera({ center: pt(25, 0), zLevel: 300 });
+    expect(inkAt([graded], deep, viewport, { x: 640, y: 360 })).toEqual({ color: "#404040", opacity: 0.875 });
+  });
+});
+
+describe("inkAt between a thick capsule and a thin one", () => {
+  it("takes the capsule whose ink covers the point the most, not the one whose axis is the closest", () => {
+    const recorder = new StrokeRecorder();
+    for (const [x, y, width] of [[0, 0, 200], [100, 0, 200], [102, 0, 2], [102, 100, 2]] as const) recorder.addPoint(pt(x, y), 0, width);
+    const [black, red] = [{ color: "#000000", opacity: 1 }, { color: "#ff0000", opacity: 1 }];
+    const graded = withPointInks(recorder.stroke, [[black, black, black, red]]);
+    // (90, 80): inside the thick capsule, 12 units from the axis of the thin one, which does not reach it
+    expect(inkAt([graded], camera, viewport, { x: 730, y: 440 })).toEqual(black);
   });
 });
