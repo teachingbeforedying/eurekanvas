@@ -1,7 +1,7 @@
 import { type Drawing, type ScreenPoint, type Viewport, drawingFromJSON, drawingToJSON, log2Scale } from "@eurekanvas/engine";
 import { colorName, describeInk } from "./ink";
 import { FabricRenderer } from "@eurekanvas/renderer-fabric";
-import { buttonChanges, describePen, drawingFileName, nextPen, parseStoredBrushWidth, parseStoredInk, parseStoredPen, parseStoredTint, stepPen } from "./controls";
+import { buttonChanges, describePen, drawingFileName, nextPen, parseStoredBrushWidth, parseStoredBucket, parseStoredInk, parseStoredPen, parseStoredTint, stepPen } from "./controls";
 import { Editor, type FillReport, type InkKey, type Modifiers, type Pen, type SelectionReport } from "./editor";
 import { keepUnreadable, loadAutosave, saveAutosave } from "./storage";
 
@@ -16,6 +16,8 @@ function windowViewport(): Viewport {
 
 const editor = new Editor(windowViewport());
 const renderer = new FabricRenderer(canvas, editor.viewport);
+// the bucket finds its zones on the pixels of the drawing, drawn alone; the whole scene is drawn again right after
+editor.setPixelSource((scene) => renderer.pixels(scene));
 
 // The pen: smooth by default, and the choice is remembered by the browser (the page works without it).
 const PEN_STORAGE_KEY = "zveceditor.pen";
@@ -59,6 +61,16 @@ try {
   if (localStorage.getItem(ZOOM_MODE_STORAGE_KEY) === "animated") editor.setZoomMode("animated");
 } catch {
   // not remembered: at once
+}
+
+// The tolerances of the bucket are remembered the same way.
+const BUCKET_STORAGE_KEY = "zveceditor.bucket";
+try {
+  const { gap, colour } = parseStoredBucket(localStorage.getItem(BUCKET_STORAGE_KEY));
+  editor.setBucketGap(gap);
+  editor.setBucketColour(colour);
+} catch {
+  // not remembered: the defaults
 }
 
 // The ink of the brush, and the general ink, are remembered the same way.
@@ -339,6 +351,7 @@ function updateHud(): void {
     `change the scale of the selection: hold S and turn the wheel, or S + left button, away from its middle or towards it (Shift: by 2)`,
     `hold R, S or F with a selection: marks show what they do    F + left button on a double arrow: mirror the selection along it`,
     `fill: hold ², then F (the preview shows what would be filled), left button: the closed stroke around the pointer takes the ink of the brush (transparent: no fill)    the wheel: the fill tool`,
+    `  bucket (².F, then the wheel): left button: an area of the zone around the pointer, as seen on the screen, over everything    B + wheel: the widest gap closed (0 to 32 px), C + wheel: how far a colour may be (by 5 %)`,
     `rectangle: drag from empty space, or Shift + drag from anywhere (it adds); left to right takes what is inside, right to left what it touches`,
     `select all: Ctrl+A    what touches the screen: Space + Ctrl+A    delete: Delete    group: Shift+G    ungroup: Shift+B`,
     `zoom: wheel (also while drawing; Shift: by exactly 2; M: at once or animated)    move the view: right or middle button, or Space + left button`,
@@ -442,7 +455,10 @@ canvas.addEventListener(
     const { ink, generalInk, background } = editor;
     if (inkKeyHeld()) inkKeyUsed = true; // the wheel turned: releasing C is not a tap
     editor.wheel(position(event), delta * unit, { shift: event.shiftKey });
-    if (editor.isFilling) showMessage(`fill: ${editor.fillTool}`);
+    if (editor.isFilling) {
+      showMessage(fillToolMessage());
+      remember(BUCKET_STORAGE_KEY, JSON.stringify({ gap: editor.bucketGap, colour: editor.bucketColour }));
+    }
     if (editor.brushWidth !== width) brushChanged();
     if (editor.ink !== ink) brushInkChanged();
     if (editor.generalInk !== generalInk) generalInkChanged();
@@ -472,9 +488,20 @@ function inkKeyHeld(): boolean {
 }
 
 /** The objects changed: save them and draw them again. */
+/** What the fill tool is, and what it does. */
+function fillToolMessage(): string {
+  if (editor.fillTool === "stroke") return "fill: stroke   (left button: fill the closed stroke around the pointer)";
+  const tolerances = `gaps ${editor.bucketGap} px, colours ${Math.round(editor.bucketColour * 100)} %`;
+  return `fill: bucket   ${tolerances}   (left button: an area of the zone around the pointer; B + wheel: gaps, C + wheel: colours)`;
+}
+
 /** What a fill says. */
 function fillMessage(report: FillReport): string {
   switch (report.kind) {
+    case "bucket":
+      return `area: ${describeInk(report.ink)}${report.cut ? ", cut at the edge of the screen" : ""} (Ctrl+Z removes it)`;
+    case "transparent":
+      return "the brush is transparent: the bucket would make an invisible area";
     case "filled":
       return `filled: ${describeInk(report.ink)} (Ctrl+Z empties it)`;
     case "emptied":
@@ -579,7 +606,7 @@ window.addEventListener("keydown", (event) => {
     if (!event.repeat) {
       fDown = true;
       editor.setMirrorKeyHeld(true);
-      if (editor.isFilling) showMessage(`fill: ${editor.fillTool}   (left button: fill the closed stroke around the pointer)`);
+      if (editor.isFilling) showMessage(fillToolMessage());
       invalidate(); // its marks appear around the selection, or the preview of the fill
     }
   } else if (fDown && !editor.isFilling && (event.key.toLowerCase() === "h" || event.key.toLowerCase() === "v")) {

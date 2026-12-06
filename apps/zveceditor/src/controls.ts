@@ -1,3 +1,4 @@
+import { BUCKET_DEFAULT_COLOUR, BUCKET_DEFAULT_GAP } from "./bucket";
 import {
   type Button,
   DEFAULT_BRUSH_WIDTH,
@@ -87,6 +88,24 @@ export function parseStoredPen(stored: string | null): Pen {
 export function parseStoredBrushWidth(stored: string | null): number {
   const width = stored === null ? Number.NaN : Number(stored);
   return Number.isFinite(width) && width > 0 ? width : DEFAULT_BRUSH_WIDTH;
+}
+
+/**
+ * The tolerances of the bucket remembered by the browser (`{"gap":4,"colour":0.1}`): each one that is a number, or
+ * its default. The editor brings them within their limits.
+ */
+export function parseStoredBucket(stored: string | null): { readonly gap: number; readonly colour: number } {
+  let raw: unknown = null;
+  try {
+    raw = stored === null ? null : JSON.parse(stored);
+  } catch {
+    // the defaults
+  }
+  const { gap, colour } = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  return {
+    gap: typeof gap === "number" && Number.isFinite(gap) ? gap : BUCKET_DEFAULT_GAP,
+    colour: typeof colour === "number" && Number.isFinite(colour) ? colour : BUCKET_DEFAULT_COLOUR,
+  };
 }
 
 /** The ink of the brush remembered by the browser (`{"color":"#ff0000","opacity":0.5}`); black, fully opaque, otherwise. */

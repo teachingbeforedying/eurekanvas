@@ -70,6 +70,7 @@ import {
   shortestAngle,
   turnOf,
   turned,
+  unturned,
   turnedAround,
   uprightAngle,
   withAreaFill,
@@ -83,26 +84,36 @@ import {
 } from "@eurekanvas/engine";
 import { BLACK_INDEX, INK_COLORS, PAGE_COLORS, WHITE_INDEX, inkGap, lighter, moreOpaque, stepped, tintOf, turnedHue, type Tint } from "./ink";
 import { Rope } from "./rope";
+import { BUCKET_COLOUR_STEP, BUCKET_DEFAULT_COLOUR, BUCKET_DEFAULT_GAP, BUCKET_MAX_GAP, type BucketZone, type Raster, bucketZone, inZone } from "./bucket";
 
 type BrushPreview = NonNullable<Scene["brush"]>;
 type Swatch = NonNullable<Scene["swatch"]>;
 type FillPreview = NonNullable<Scene["fillPreview"]>;
 
-/** The fill tools that `².F` + wheel goes through: only those that work so far. */
-export const FILL_TOOLS = ["stroke"] as const;
+/**
+ * The fill tools that `².F` + wheel goes through: only those that work so far. `stroke` fills the closed stroke around
+ * the pointer; `bucket` makes an area of the zone around it, as seen on the screen.
+ */
+export const FILL_TOOLS = ["stroke", "bucket"] as const;
 export type FillTool = (typeof FILL_TOOLS)[number];
 
 /** How far apart, on the screen, the ends of a stroke may be for it to be closed, and filled. */
 export const FILL_CLOSING_PIXELS = 8;
 
+/** What the screen looks like, as pixels: the drawing alone, drawn as it is on the screen (see `setPixelSource`). */
+export type PixelSource = (scene: Scene) => Raster;
+
 /**
  * What `².F` + the primary button did: filled the stroke around the pointer with the ink of the brush, or emptied it
  * (a transparent brush); nothing, because that stroke is not closed (its ends are `gap` pixels apart, ink to ink),
- * or because no stroke is around the pointer.
+ * or because no stroke is around the pointer. With the bucket: made an area of the zone around the pointer (`cut`: it
+ * reached the edge of the screen, and stops there), or nothing, the brush being transparent.
  */
 export type FillReport =
   | { readonly kind: "filled"; readonly ink: Ink }
   | { readonly kind: "emptied" }
+  | { readonly kind: "bucket"; readonly ink: Ink; readonly cut: boolean }
+  | { readonly kind: "transparent" }
   | { readonly kind: "notClosed"; readonly gap: number }
   | { readonly kind: "nothing" };
 
@@ -489,6 +500,13 @@ export class Editor {
   private _fillTool: FillTool = "stroke";
   /** What the last fill did, until it is taken. */
   private fillReport: FillReport | null = null;
+  private pixelSource: PixelSource | null = null;
+  /** The pixels of the screen, as long as what they show is the same. */
+  private raster: { readonly items: readonly Item[]; readonly camera: Camera; readonly viewport: Viewport; readonly background: string; readonly raster: Raster } | null = null;
+  /** The last zone the bucket found, reused while the pointer stays in it and nothing changes. */
+  private bucketFound: { readonly raster: Raster; readonly gap: number; readonly colour: number; readonly zone: BucketZone } | null = null;
+  private _bucketGap = BUCKET_DEFAULT_GAP;
+  private _bucketColour = BUCKET_DEFAULT_COLOUR;
   /**
    * While the drawing key is held (and until the stroke it was held for ends): how many strokes were drawn,
    * each one its own action, still in the drawing. They become one object when the hold ends.
@@ -659,9 +677,7 @@ export class Editor {
    * frame, and the rectangle being dragged.
    */
   get scene(): Scene {
-    if (this.flat.from !== this.finished) {
-      this.flat = { from: this.finished, strokes: this.finished.flatMap(itemStrokes), sections: this.finished.flatMap(placedSections) };
-    }
+    this.flatten();
     const shape = this.shapeOfSelection();
     const current = this.recorder?.stroke;
     return {
@@ -691,9 +707,108 @@ export class Editor {
    */
   get fillPreview(): FillPreview | null {
     if (!this.filling || !this.pointerInside || this._ink.opacity === 0) return null;
+    const ink = { color: this._ink.color, opacity: this._ink.opacity / 2 };
+    if (this._fillTool === "bucket") {
+      const zone = this.bucketZoneAt(this.last);
+      if (zone === null) return null;
+      const commands: PathCommand[] = [];
+      for (const loop of zone.contours) {
+        loop.forEach(({ x, y }, i) => commands.push({ type: i === 0 ? "M" : "L", x, y }));
+        commands.push({ type: "Z" });
+      }
+      return { commands, ink };
+    }
     const target = this.fillTargetAt(this.last);
     if (target === null || target.gap > FILL_CLOSING_PIXELS) return null;
-    return { commands: target.commands, ink: { color: this._ink.color, opacity: this._ink.opacity / 2 } };
+    return { commands: target.commands, ink };
+  }
+
+  /**
+   * Where the bucket finds what the screen looks like: a function that draws the scene it is given (the drawing alone,
+   * without selection nor previews) and returns its pixels. Without one, the bucket finds nothing.
+   */
+  setPixelSource(source: PixelSource | null): void {
+    this.pixelSource = source;
+    this.raster = null;
+    this.bucketFound = null;
+  }
+
+  /** The widest gap between borders that the bucket closes, in screen pixels. */
+  get bucketGap(): number {
+    return this._bucketGap;
+  }
+
+  /** Sets it, a whole number of pixels from 0 to `BUCKET_MAX_GAP`. */
+  setBucketGap(pixels: number): void {
+    if (!Number.isFinite(pixels)) throw new RangeError(`bucket gap must be finite, got ${pixels}`);
+    this._bucketGap = Math.min(BUCKET_MAX_GAP, Math.max(0, Math.round(pixels)));
+  }
+
+  /** How far a colour may be from the one under the pointer for the bucket to take it in, from 0 to 1. */
+  get bucketColour(): number {
+    return this._bucketColour;
+  }
+
+  /** Sets it, from 0 to 1, by steps of `BUCKET_COLOUR_STEP`. */
+  setBucketColour(tolerance: number): void {
+    if (!Number.isFinite(tolerance)) throw new RangeError(`bucket colour tolerance must be finite, got ${tolerance}`);
+    const steps = Math.round(Math.min(1, Math.max(0, tolerance)) / BUCKET_COLOUR_STEP);
+    this._bucketColour = Number((steps * BUCKET_COLOUR_STEP).toFixed(10));
+  }
+
+  /** The strokes and sections of the drawing, flattened once for each change of it. */
+  private flatten(): { readonly strokes: readonly Stroke[]; readonly sections: readonly PlacedSection[] } {
+    if (this.flat.from !== this.finished) {
+      this.flat = { from: this.finished, strokes: this.finished.flatMap(itemStrokes), sections: this.finished.flatMap(placedSections) };
+    }
+    return this.flat;
+  }
+
+  /** The pixels of the drawing as it is on the screen, from the pixel source, again only when it has changed. */
+  private screenRaster(): Raster | null {
+    if (this.pixelSource === null) return null;
+    const [items, camera, viewport, background] = [this.finished, this._camera, this._viewport, this._background];
+    const known = this.raster;
+    if (known !== null && known.items === items && known.camera === camera && known.viewport === viewport && known.background === background) return known.raster;
+    const { strokes, sections } = this.flatten();
+    const raster = this.pixelSource({ camera, viewport, sections, strokes, background });
+    this.raster = { items, camera, viewport, background, raster };
+    return raster;
+  }
+
+  /** The zone the bucket finds around `p` on the screen, with the tolerances; `null` without pixels, or off them. */
+  private bucketZoneAt(p: ScreenPoint): BucketZone | null {
+    const raster = this.screenRaster();
+    if (raster === null) return null;
+    const [gap, colour] = [this._bucketGap, this._bucketColour];
+    const found = this.bucketFound;
+    if (found !== null && found.raster === raster && found.gap === gap && found.colour === colour && inZone(found.zone, p)) return found.zone;
+    const zone = bucketZone(raster, p, gap, colour);
+    this.bucketFound = zone === null ? null : { raster, gap, colour, zone };
+    return zone;
+  }
+
+  /**
+   * The bucket: makes an area of the zone around `p`, as seen on the screen, over the whole drawing, in the ink of the
+   * brush, as one action. Its contours are those of the zone on the screen, put in the drawing where they are seen, at
+   * the level of the view.
+   */
+  private bucketAt(p: ScreenPoint): FillReport {
+    if (this._ink.opacity === 0) return { kind: "transparent" };
+    const zone = this.bucketZoneAt(p);
+    if (zone === null || zone.contours.length === 0) return { kind: "nothing" };
+    this.interruptHold();
+    const { center, zLevel, factor, angle, mirror } = this._camera;
+    const turn = turnOf(angle);
+    const [mx, my] = [this._viewport.width / 2, this._viewport.height / 2];
+    // as `worldOffset`, in local units of the level of the view, from its middle
+    const local = ({ x, y }: ScreenPoint): { x: number; y: number } => {
+      const back = unturned(turn, (x - mx) / factor, (y - my) / factor);
+      return { x: back.x, y: mirror ? -back.y : back.y };
+    };
+    const area: Area = { anchor: center, zLevel, contours: zone.contours.map((loop) => loop.map(local)), fill: this._ink };
+    this.commit([...this.finished, area]);
+    return { kind: "bucket", ink: this._ink, cut: zone.cut };
   }
 
   /** `F` was pressed while the drawing key was held, and no stroke was open: the primary button fills, the wheel chooses the tool. */
@@ -741,6 +856,7 @@ export class Editor {
    * hold drawn so far first become their object, as for any other action in the middle of a hold.
    */
   private fillAt(p: ScreenPoint): FillReport {
+    if (this._fillTool === "bucket") return this.bucketAt(p);
     const found = this.fillTargetAt(p);
     if (found === null) return { kind: "nothing" };
     if (found.gap > FILL_CLOSING_PIXELS) return { kind: "notClosed", gap: found.gap };
@@ -2005,8 +2121,10 @@ export class Editor {
    */
   wheel(p: ScreenPoint, deltaY: number, modifiers: Modifiers = {}, time = performance.now()): void {
     if (this.filling) {
-      // the fill tools, one after the other: the view does not zoom
-      if (deltaY !== 0) {
+      // the fill tools, one after the other, or the tolerances of the bucket: the view does not zoom
+      if (deltaY !== 0 && this.widthKeyHeld) this.setBucketGap(this._bucketGap + (deltaY > 0 ? 1 : -1));
+      else if (deltaY !== 0 && this.inkKeysHeld.has("color")) this.setBucketColour(this._bucketColour + (deltaY > 0 ? 1 : -1) * BUCKET_COLOUR_STEP);
+      else if (deltaY !== 0) {
         const index = FILL_TOOLS.indexOf(this._fillTool) + (deltaY > 0 ? 1 : -1);
         this._fillTool = FILL_TOOLS[(index + FILL_TOOLS.length) % FILL_TOOLS.length] as FillTool;
       }

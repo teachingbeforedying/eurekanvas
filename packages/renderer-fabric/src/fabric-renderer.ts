@@ -487,6 +487,8 @@ export class FabricRenderer implements Renderer {
   private readonly ringLayer = new Layer(this.scratch, this.second);
   private shown: FabricObject[] = [];
   private drawn = 0;
+  /** While `pixels` draws: the drawing alone, without the band that marks a background. */
+  private bare = false;
 
   constructor(element: HTMLCanvasElement, viewport: Viewport, options: FabricRendererOptions = {}) {
     this.selectionColor = options.selectionColor ?? "#1a66ff";
@@ -620,12 +622,32 @@ export class FabricRenderer implements Renderer {
       next.push(this.swatch);
     }
 
-    if (drawable.some((each) => each.background) || fills.some((each) => each.background)) next.push(this.backgroundFrameFor(scene.viewport));
+    if (!this.bare && (drawable.some((each) => each.background) || fills.some((each) => each.background))) next.push(this.backgroundFrameFor(scene.viewport));
 
     if (this.shown.length > 0) this.canvas.remove(...this.shown);
     if (next.length > 0) this.canvas.add(...next);
     this.shown = next;
     this.canvas.renderAll();
+  }
+
+  /**
+   * The pixels of the drawing alone, as it is drawn on the screen: the scene without the selection, the marks, the
+   * previews and the band that marks a background. Drawn on the canvas, which shows them until the next `render`:
+   * render the whole scene again before the screen is painted. 4 bytes a pixel (red, green, blue, alpha), row after
+   * row, at the resolution of the canvas (`scale` CSS pixels a pixel).
+   */
+  pixels(scene: Scene): { readonly width: number; readonly height: number; readonly data: Uint8ClampedArray; readonly scale: number } {
+    const { camera, viewport, sections, strokes, background } = scene;
+    this.bare = true;
+    try {
+      this.render({ camera, viewport, sections, strokes, ...(background === undefined ? {} : { background }) });
+    } finally {
+      this.bare = false;
+    }
+    const element = this.canvas.getElement();
+    const context = element.getContext("2d") as CanvasRenderingContext2D;
+    const { data } = context.getImageData(0, 0, element.width, element.height);
+    return { width: element.width, height: element.height, data, scale: viewport.width / element.width };
   }
 
   dispose(): void {

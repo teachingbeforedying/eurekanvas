@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_INK } from "@eurekanvas/engine";
-import { buttonChanges, describePen, drawingFileName, nextPen, parseStoredBrushWidth, parseStoredInk, parseStoredPen, parseStoredTint, stepPen } from "./controls";
+import { buttonChanges, describePen, drawingFileName, nextPen, parseStoredBrushWidth, parseStoredBucket, parseStoredInk, parseStoredPen, parseStoredTint, stepPen } from "./controls";
+import { BUCKET_DEFAULT_COLOUR, BUCKET_DEFAULT_GAP } from "./bucket";
 import { DEFAULT_BRUSH_WIDTH, DEFAULT_LAG, DEFAULT_PEN, DEFAULT_ROPE_LENGTH, LAG_TIMES, type Pen, ROPE_LENGTHS } from "./editor";
 
 describe("buttonChanges", () => {
@@ -94,6 +95,15 @@ describe("drawingFileName", () => {
   it("names a saved drawing with the local date and time, with leading zeros", () => {
     expect(drawingFileName(new Date(2026, 9, 25, 15, 30))).toBe("drawing-2026-10-25-1530.zvec.json");
     expect(drawingFileName(new Date(2027, 0, 5, 7, 4))).toBe("drawing-2027-01-05-0704.zvec.json");
+  });
+});
+
+describe("parseStoredBucket", () => {
+  it("reads the two tolerances, each one a number or its default", () => {
+    expect(parseStoredBucket('{"gap":12,"colour":0.35}')).toEqual({ gap: 12, colour: 0.35 });
+    expect(parseStoredBucket('{"gap":12}')).toEqual({ gap: 12, colour: BUCKET_DEFAULT_COLOUR });
+    expect(parseStoredBucket('{"gap":"wide","colour":0}')).toEqual({ gap: BUCKET_DEFAULT_GAP, colour: 0 });
+    for (const stored of [null, "", "{", "null", "3", '{"gap":null}']) expect(parseStoredBucket(stored)).toEqual({ gap: BUCKET_DEFAULT_GAP, colour: BUCKET_DEFAULT_COLOUR });
   });
 });
 
