@@ -23,9 +23,10 @@ import {
 } from "./camera";
 import { type Ink, type Item, mixInks, withTransform } from "./drawing";
 import { type Dyadic, add, compare, fromNumber, mul, neg, shift, sub, toNumber } from "./dyadic";
+import { coversScreen, fillOutline, insideFill, selectDrawableFills, strokePoints, strokeRuns } from "./fill";
 import type { PathCommand } from "./outline";
 import { type PlacedSection, type SectionProjection, backgroundWidth, localPointOf, placedSections, sectionExtent } from "./placement";
-import { type DrawableSection, type SelectionOptions, drawableProjection, selectDrawableSections } from "./render";
+import { DEFAULT_MAX_REACH_PIXELS, type DrawableSection, type SelectionOptions, drawableProjection, selectDrawableSections } from "./render";
 import type { LocalPoint } from "./stroke";
 import { turnedExactly } from "./transform";
 
@@ -104,9 +105,22 @@ function sectionHit(placed: PlacedSection, projection: SectionProjection, p: Scr
 }
 
 /**
+ * Whether `p` is inside the fill of one of these placed sections' strokes, as it is drawn on the screen; a fill that
+ * covers the whole screen is a background there, and does not count.
+ */
+function insideAFill(sections: readonly PlacedSection[], camera: Camera, viewport: Viewport, p: ScreenPoint, options: SelectionOptions): boolean {
+  return strokeRuns(sections).some((run) => {
+    if ((run[0] as PlacedSection).fill === undefined) return false;
+    const commands = fillOutline(run, camera, viewport, options.maxReachPixels ?? DEFAULT_MAX_REACH_PIXELS);
+    return insideFill(commands, p) && !coversScreen(commands, viewport);
+  });
+}
+
+/**
  * The objects drawn at `p` on the screen, or whose ink is at most `tolerance` pixels away, topmost first, as
  * indices into `items`. Only what is drawn counts: a section that `selectDrawableSections` leaves out (too
- * small...) cannot be hit, and neither can ink that is a background there. A group is hit when one of its strokes is.
+ * small...) cannot be hit, and neither can ink that is a background there. The inside of a filled stroke counts as
+ * its ink (without the tolerance), unless it covers the screen. A group is hit when one of its strokes is.
  */
 export function itemsAt(
   items: readonly Item[],
@@ -118,10 +132,12 @@ export function itemsAt(
 ): number[] {
   const hits: number[] = [];
   for (let index = items.length - 1; index >= 0; index--) {
-    const hit = placedSections(items[index] as Item).some((placed) => {
-      const projection = drawableProjection(placed, camera, viewport, options);
-      return projection !== null && sectionHit(placed, projection, p, tolerance, backgroundWidth(placed, camera, viewport));
-    });
+    const sections = placedSections(items[index] as Item);
+    const hit =
+      sections.some((placed) => {
+        const projection = drawableProjection(placed, camera, viewport, options);
+        return projection !== null && sectionHit(placed, projection, p, tolerance, backgroundWidth(placed, camera, viewport));
+      }) || insideAFill(sections, camera, viewport, p, options);
     if (hit) hits.push(index);
   }
   return hits;
@@ -168,18 +184,28 @@ function inkNear(placed: PlacedSection, q: ScreenPoint): Ink {
 }
 
 /**
- * The ink of the topmost stroke drawn at `p` on the screen, backgrounds included; `null` on the bare page. What is
- * drawn decides, as `selectDrawableSections` gives it: the edge of a section seen from very deep is where its outline
- * cut to the screen puts it, exactly. Where the ink changes along a stroke, it is the one at `p`.
+ * The ink drawn on top at `p` on the screen, backgrounds included; `null` on the bare page. What is drawn decides, as
+ * `selectDrawableSections` and `selectDrawableFills` give it: the edge of a section seen from very deep is where its
+ * outline cut to the screen puts it, exactly; the fill of a stroke is under its line, over the strokes before it.
+ * Where the ink changes along a stroke, it is the one at `p`.
  */
 export function inkAt(items: readonly Item[], camera: Camera, viewport: Viewport, p: ScreenPoint): Ink | null {
   for (let index = items.length - 1; index >= 0; index--) {
-    const drawable = selectDrawableSections(placedSections(items[index] as Item), camera, viewport);
-    for (let i = drawable.length - 1; i >= 0; i--) {
-      const { placed, projection, outline } = drawable[i] as DrawableSection;
-      if (outline !== null ? insideOutline(outline, p) : projection !== null && sectionHit(placed, projection, p, 0, Infinity)) {
-        return placed.inks === undefined ? placed.ink : inkNear(placed, localPointOf(placed, screenToWorld(camera, viewport, p)));
+    const sections = placedSections(items[index] as Item);
+    const drawable = selectDrawableSections(sections, camera, viewport);
+    const fills = selectDrawableFills(sections, camera, viewport);
+    const runs = strokeRuns(sections);
+    for (let r = runs.length - 1; r >= 0; r--) {
+      const owner = (runs[r] as PlacedSection[])[0]?.owner;
+      const own = drawable.filter((each) => each.placed.owner === owner);
+      for (let i = own.length - 1; i >= 0; i--) {
+        const { placed, projection, outline } = own[i] as DrawableSection;
+        if (outline !== null ? insideOutline(outline, p) : projection !== null && sectionHit(placed, projection, p, 0, Infinity)) {
+          return placed.inks === undefined ? placed.ink : inkNear(placed, localPointOf(placed, screenToWorld(camera, viewport, p)));
+        }
       }
+      const fill = fills.find((each) => each.owner === owner);
+      if (fill !== undefined && insideFill(fill.commands, p)) return fill.ink;
     }
   }
   return null;
@@ -469,9 +495,62 @@ export function isBackground(item: Item, view: BackgroundView): boolean {
   return sections.length > 0 && sections.every((placed) => sectionExtent(placed.section).minWidth >= backgroundWidth(placed, view.camera, view.viewport));
 }
 
+/** A point of a placed section, in the world, exactly. */
+function placedPoint(placed: PlacedSection, p: LocalPoint): Point {
+  const offset = turnedExactly(turnOf(placed.angle), -placed.zLevel, placed.factor, fromNumber(p.x), fromNumber(placed.mirror ? -p.y : p.y));
+  return { x: add(placed.anchor.x, offset.x), y: add(placed.anchor.y, offset.y) };
+}
+
+/** `(b - a) × (c - a)`, exactly: positive when `c` is on the left of `a → b`. */
+function crossOf(a: Point, b: Point, c: Point): number {
+  return compare(mul(sub(b.x, a.x), sub(c.y, a.y)), mul(sub(b.y, a.y), sub(c.x, a.x)));
+}
+
+/** The corners of an exact rectangle, around it. */
+function cornersOfBounds(bounds: WorldBounds): Point[] {
+  return [
+    { x: bounds.minX, y: bounds.minY },
+    { x: bounds.maxX, y: bounds.minY },
+    { x: bounds.maxX, y: bounds.maxY },
+    { x: bounds.minX, y: bounds.maxY },
+  ];
+}
+
+/** Whether a segment crosses a side of an exact rectangle (`bounds`, in the same coordinates), exactly. */
+function segmentCrossesBounds(a: Point, b: Point, bounds: WorldBounds): boolean {
+  const corners = cornersOfBounds(bounds);
+  return corners.some((c, i) => {
+    const d = corners[(i + 1) % 4] as Point;
+    return crossOf(a, b, c) * crossOf(a, b, d) <= 0 && crossOf(c, d, a) * crossOf(c, d, b) <= 0;
+  });
+}
+
+/**
+ * Whether a rectangle touches the fill of a stroke whose line does not touch it. Every edge of the fill is under ink
+ * but the segment that closes the stroke, whose ends are under ink too: so the rectangle touches the fill when it
+ * crosses that segment, or else when it is all inside the fill, which one of its corners tells (even-odd). Exact.
+ */
+function rectangleTouchesFill(run: readonly PlacedSection[], rectangle: OrientedRectangle, turn: Turn): boolean {
+  if (run.every((placed) => placeOf(placed, rectangle, turn) === "outside")) return false; // out of the box of its ink: quicker
+  const polygon = strokePoints(run).map(({ placed, point }) => viewCoordinates(placedPoint(placed, point), rectangle.origin, turn));
+  const [first, last] = [polygon[0], polygon[polygon.length - 1]];
+  if (first === undefined || last === undefined) return false;
+  if (segmentCrossesBounds(last, first, rectangle.bounds)) return true;
+  const corner = cornersOfBounds(rectangle.bounds)[0] as Point;
+  let inside = false;
+  polygon.forEach((a, i) => {
+    const b = polygon[(i + 1) % polygon.length] as Point;
+    const [aAbove, bAbove] = [compare(a.y, corner.y) > 0, compare(b.y, corner.y) > 0];
+    // the ray from the corner towards +x crosses a → b: the corner is on the left of it, going up, or on the right, going down
+    if (aAbove !== bAbove && (crossOf(a, b, corner) > 0) === bAbove) inside = !inside;
+  });
+  return inside;
+}
+
 /**
  * The objects that a rectangle takes (see `RectangleMode`), in drawing order, as indices into `items`. Exact at any
- * depth, and for every object, drawn or not. With `view`, ink that is a background in it does not count.
+ * depth, and for every object, drawn or not. With `view`, ink that is a background in it does not count. A rectangle
+ * that touches the inside of a filled stroke touches its object, unless that fill covers the view's screen.
  */
 export function itemsInRectangle(items: readonly Item[], rectangle: OrientedRectangle, mode: RectangleMode, view?: BackgroundView): number[] {
   const turn = turnOf(rectangle.angle);
@@ -483,7 +562,13 @@ export function itemsInRectangle(items: readonly Item[], rectangle: OrientedRect
     const take =
       mode === "inside"
         ? counted.length > 0 && counted.every((placed) => sectionInside(placed, rectangle, turn, limitOf(placed)))
-        : counted.some((placed) => sectionTouches(placed, rectangle, turn, limitOf(placed)));
+        : counted.some((placed) => sectionTouches(placed, rectangle, turn, limitOf(placed))) ||
+          strokeRuns(sections).some(
+            (run) =>
+              (run[0] as PlacedSection).fill !== undefined &&
+              rectangleTouchesFill(run, rectangle, turn) &&
+              (view === undefined || !coversScreen(fillOutline(run, view.camera, view.viewport), view.viewport)),
+          );
     if (take) taken.push(index);
   });
   return taken;

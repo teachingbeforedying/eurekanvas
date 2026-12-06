@@ -31,7 +31,7 @@ export interface DrawableFill {
 }
 
 /** The points of a stroke's sections, in order (the first point of a section after the first is the end of the one before, again). */
-function strokePoints(sections: readonly PlacedSection[]): { readonly placed: PlacedSection; readonly point: LocalPoint }[] {
+export function strokePoints(sections: readonly PlacedSection[]): { readonly placed: PlacedSection; readonly point: LocalPoint }[] {
   return sections.flatMap((placed) => placed.section.points.map((point) => ({ placed, point })));
 }
 
@@ -166,17 +166,27 @@ export function coversScreen(commands: readonly PathCommand[], viewport: Viewpor
  */
 export function selectDrawableFills(sections: readonly PlacedSection[], camera: Camera, viewport: Viewport, maxReachPixels = DEFAULT_MAX_REACH_PIXELS): DrawableFill[] {
   const fills: DrawableFill[] = [];
-  for (let i = 0; i < sections.length; ) {
-    const first = sections[i] as PlacedSection;
-    let j = i + 1;
-    while (j < sections.length && (sections[j] as PlacedSection).owner === first.owner) j += 1;
-    if (first.fill !== undefined) {
-      const commands = fillOutline(sections.slice(i, j), camera, viewport, maxReachPixels);
-      if (commands.length > 0) fills.push({ owner: first.owner, ink: first.fill, commands, background: coversScreen(commands, viewport), first: i });
+  let first = 0;
+  for (const run of strokeRuns(sections)) {
+    const fill = (run[0] as PlacedSection).fill;
+    if (fill !== undefined) {
+      const commands = fillOutline(run, camera, viewport, maxReachPixels);
+      if (commands.length > 0) fills.push({ owner: (run[0] as PlacedSection).owner, ink: fill, commands, background: coversScreen(commands, viewport), first });
     }
-    i = j;
+    first += run.length;
   }
   return fills;
+}
+
+/** Placed sections cut into the strokes they come from: each run, the sections of one stroke, in order. */
+export function strokeRuns(sections: readonly PlacedSection[]): PlacedSection[][] {
+  const runs: PlacedSection[][] = [];
+  for (const placed of sections) {
+    const last = runs[runs.length - 1];
+    if (last !== undefined && (last[0] as PlacedSection).owner === placed.owner) last.push(placed);
+    else runs.push([placed]);
+  }
+  return runs;
 }
 
 /**

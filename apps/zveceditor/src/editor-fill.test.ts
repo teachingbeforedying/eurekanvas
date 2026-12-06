@@ -277,3 +277,26 @@ describe("the fill of a stroke (².F)", () => {
     expect(editor.scene.fillPreview).toBeNull();
   });
 });
+
+describe("the inside of a filled stroke, in the editor", () => {
+  it("is taken by a click, by the pipette, and by Space + Ctrl+A, as ink", () => {
+    const editor = new Editor(viewport);
+    draw(editor, square(100, 100, 200));
+    // not filled: a click inside takes nothing
+    editor.pointerMove({ x: 200, y: 200 });
+    editor.pointerDown({ x: 200, y: 200 }, "primary");
+    editor.pointerUp();
+    expect(editor.selection.size).toBe(0);
+    editor.setInk(yellow);
+    fillAt(editor, { x: 200, y: 200 });
+    editor.pointerMove({ x: 200, y: 200 });
+    editor.pointerDown({ x: 200, y: 200 }, "primary");
+    editor.pointerUp();
+    expect([...editor.selection]).toEqual([editor.items[0]]);
+    editor.cancel();
+    editor.setGeneralInk(blue);
+    expect(editor.pickInk()).toBe("general");
+    expect(editor.generalInk).toEqual(yellow);
+    expect(editor.selectOnScreen().count).toBe(1);
+  });
+});
