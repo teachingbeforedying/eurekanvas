@@ -41,7 +41,7 @@ Ce qui en est sorti, en 90 traits : d'abord un grand anneau perlé, parce qu'en 
 
 ## Bugs
 
-1. **La bande hachurée des fonds s'affiche sans fond visible.** Dans `03b`, la vue proche de la spirale montre la bande sur les bords, alors qu'aucune encre du grand tour extérieur n'est à l'écran (1 pixel rouge sur 45 000). Cause, dans `selectDrawableSections` (`render.ts`) : de près, une section est un fond dès que son encre est plus épaisse que l'écran et que sa boîte touche l'écran, même si son encre n'y est pas ; de loin, seul un contour réellement à l'écran compte, ce qui est juste. Pour reproduire : une spirale épaisse dont on regarde le centre vide. Vu une fois dans le navigateur, confirmé en lisant le code.
+1. **La bande hachurée des fonds s'affiche sans fond visible** (corrigé le jour même, voir `noyau.md`, « Les finitions de l'exploration »). Dans `03b`, la vue proche de la spirale montre la bande sur les bords, alors qu'aucune encre du grand tour extérieur n'est à l'écran (1 pixel rouge sur 45 000). Cause, dans `selectDrawableSections` (`render.ts`) : de près, une section est un fond dès que son encre est plus épaisse que l'écran et que sa boîte touche l'écran, même si son encre n'y est pas ; de loin, seul un contour réellement à l'écran compte, ce qui est juste. Pour reproduire : une spirale épaisse dont on regarde le centre vide. Vu une fois dans le navigateur, confirmé en lisant le code.
 
 ## Ce qui gêne
 

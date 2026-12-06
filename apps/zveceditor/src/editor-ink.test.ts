@@ -106,10 +106,10 @@ describe("the ink of the brush", () => {
     turnBrush(editor, "color", 1);
     expect(editor.ink).toEqual(orange);
     turn(editor, "color", 1);
-    expect(editor.generalInk.color).toBe("#800080");
+    expect(editor.generalInk.color).toBe("#cc00cc");
     turnBrush(editor, "color", 2);
     expect(editor.ink.color).toBe("#ffff00");
-    expect(editor.generalInk.color).toBe("#800080");
+    expect(editor.generalInk.color).toBe("#cc00cc");
   });
 
   it("changed during a stroke without the keys, is for the next stroke", () => {
@@ -478,7 +478,7 @@ describe("the general ink, out of the drawing mode", () => {
     expect(editor.selectedPart).not.toBeNull();
     turn(editor, "color", 1);
     expect(editor.items).toHaveLength(1);
-    expect(strokesOf(editor).map(inkOf)).toEqual([orange, { color: "#800080", opacity: 1 }]);
+    expect(strokesOf(editor).map(inkOf)).toEqual([orange, { color: "#cc00cc", opacity: 1 }]);
   });
 
   it("does not change the selection while it is held by the button", () => {
@@ -498,7 +498,7 @@ describe("the general ink, out of the drawing mode", () => {
     const before = editor.items;
     editor.pointerMove({ x: 200, y: 100 });
     turn(editor, "color", 2); // black, orange, purple
-    expect(strokesOf(editor).map(inkOf)).toEqual([{ color: "#800080", opacity: 1 }, DEFAULT_INK]);
+    expect(strokesOf(editor).map(inkOf)).toEqual([{ color: "#cc00cc", opacity: 1 }, DEFAULT_INK]);
     expect(editor.selection.size).toBe(0);
     expect(editor.items[1]).toBe(other);
     editor.undo();

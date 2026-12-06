@@ -12,16 +12,19 @@ export interface NamedColor {
   readonly color: string;
 }
 
-/** The colours of `C` + wheel, in order, as in the old version. */
+/**
+ * The colours of `C` + wheel, in order, as in the old version; green and purple are lighter than there (40 % instead
+ * of 25 %), so that `W` does not take them to black in three notches.
+ */
 export const INK_COLORS: readonly NamedColor[] = [
   { name: "lime", color: "#00ff00" },
   { name: "red", color: "#ff0000" },
-  { name: "green", color: "#008000" },
+  { name: "green", color: "#00cc00" },
   { name: "blue", color: "#0000ff" },
   { name: "white", color: "#ffffff" },
   { name: "black", color: "#000000" },
   { name: "orange", color: "#ffa500" },
-  { name: "purple", color: "#800080" },
+  { name: "purple", color: "#cc00cc" },
   { name: "yellow", color: "#ffff00" },
   { name: "transparent", color: "transparent" },
 ];

@@ -222,10 +222,10 @@ export const TURN_DEAD_ZONE_PIXELS = 8;
 export const TURN_HANDLE_OFFSET = 12;
 
 /** How far past the middles of the sides of the frame, in pixels, the double arrows of `F` are. */
-export const MIRROR_HANDLE_OFFSET = 16;
+export const MIRROR_HANDLE_OFFSET = 20;
 
 /** How close to a double arrow of `F`, in pixels, the primary button takes it. */
-export const MIRROR_HANDLE_REACH = 12;
+export const MIRROR_HANDLE_REACH = 16;
 
 export type Button = "primary" | "middle" | "secondary";
 
@@ -258,7 +258,7 @@ interface Press {
   readonly shift: boolean;
   /** The object pressed on, if any. */
   readonly target: Item | undefined;
-  readonly onClick: "nothing" | "keepOnlyTarget" | "removeTarget";
+  readonly onClick: "nothing" | "keepOnlyTarget" | "addTarget" | "removeTarget";
   dragging: boolean;
 }
 
@@ -485,6 +485,8 @@ export class Editor {
   } | null = null;
   /** The part of the selected object that is selected instead of the whole of it, if any. */
   private _part: Part | null = null;
+  /** The mirror the primary button made on a double arrow of the mirror key, until it is told (see `takeMirror`). */
+  private mirrored: "leftRight" | "topBottom" | null = null;
   /** How many levels the object under the last press with Alt has, itself included. */
   private levels = 1;
   /** The last selection copied or cut in this page, with the view it was seen in. */
@@ -963,6 +965,7 @@ export class Editor {
         if (side !== null) {
           // the mirror key is held, and the button is on one of its double arrows
           this.mirrorSelectionAlongFrame(side);
+          this.mirrored = side;
           return;
         }
         // the drawing key must be held before the press to draw: without it, the button selects
@@ -1011,7 +1014,7 @@ export class Editor {
         const distance = Math.hypot(brush.x - from.x, brush.y - from.y);
         this.record(brush, this.glidedInk(distance), this.glidedStrokeInk(distance));
       }
-    } else if (this.press && this.press.target === undefined && !this.press.dragging) {
+    } else if (this.press && (this.press.target === undefined || this.press.shift) && !this.press.dragging) {
       const start = worldToScreen(this._camera, this._viewport, this.press.start);
       if (Math.hypot(p.x - start.x, p.y - start.y) > DRAG_THRESHOLD_PIXELS) this.press.dragging = true;
     }
@@ -1097,25 +1100,33 @@ export class Editor {
     let target = top;
     let onClick: Press["onClick"] = "nothing";
     this.levels = 1;
+    const start = screenToWorld(this._camera, this._viewport, p);
+    // with Ctrl, the object below the deepest selected one here (below the topmost if none is), and the top again after the bottom
+    const below = (): Item | undefined => {
+      let current = 0;
+      hits.forEach((item, index) => {
+        if (this._selection.has(item)) current = index;
+      });
+      return hits[(current + 1) % hits.length];
+    };
+    if (shift && modifiers.alt !== true) {
+      // with Shift, a click adds or removes the object under the pointer, and a drag draws a rectangle that adds to
+      // the selection, even from an object: nothing is held
+      if (part !== null) this.select(this._selection); // the whole object again
+      if (ctrl && hits.length > 1) target = below();
+      onClick = target === undefined ? "nothing" : this._selection.has(target) ? "removeTarget" : "addTarget";
+      this.press = { start, shift, target, onClick, dragging: false };
+      return;
+    }
     if (top !== undefined && modifiers.alt === true) {
       const level = onPart ? part.path.length : 0;
       this.levels = under.length + 1;
       this.selectLevel(top, under, shift ? Math.max(0, level - 1) : Math.min(under.length, level + 1));
     } else if (!onPart || shift || ctrl) {
       if (part !== null) this.select(this._selection); // the whole object again
-      if (ctrl && hits.length > 1) {
-        // below the deepest selected object here (the topmost one if none is), and from the top again after the bottom
-        let current = 0;
-        hits.forEach((item, index) => {
-          if (this._selection.has(item)) current = index;
-        });
-        target = hits[(current + 1) % hits.length];
-      }
+      if (ctrl && hits.length > 1) target = below();
       if (target !== undefined) {
-        if (shift) {
-          if (this._selection.has(target)) onClick = "removeTarget";
-          else this.select([...this._selection, target]);
-        } else if (ctrl || !this._selection.has(target)) {
+        if (ctrl || !this._selection.has(target)) {
           this.select([target]);
         } else {
           onClick = "keepOnlyTarget";
@@ -1135,7 +1146,7 @@ export class Editor {
         levels: null,
       };
     }
-    this.press = { start: screenToWorld(this._camera, this._viewport, p), shift, target, onClick, dragging: false };
+    this.press = { start, shift, target, onClick, dragging: false };
   }
 
   /** Puts the held objects where they must be now, from where they were at the press. */
@@ -1187,6 +1198,8 @@ export class Editor {
       if (!press.shift) this.select([]);
     } else if (onClick === "keepOnlyTarget") {
       this.select([target]);
+    } else if (onClick === "addTarget") {
+      this.select([...this._selection, target]);
     } else if (onClick === "removeTarget") {
       this.select([...this._selection].filter((item) => item !== target));
     }
@@ -1629,6 +1642,13 @@ export class Editor {
     reselect();
   }
 
+  /** The mirror made by the last press on a double arrow of the mirror key, once: `null` afterwards, or without one. */
+  takeMirror(): "leftRight" | "topBottom" | null {
+    const mirrored = this.mirrored;
+    this.mirrored = null;
+    return mirrored;
+  }
+
   /** Which double arrow of the mirror key is at `p`, if it is shown: `leftRight` on the right or left side, `topBottom` above or below. */
   private mirrorHandleAt(p: ScreenPoint): "leftRight" | "topBottom" | null {
     const handles = this.handles;
@@ -1731,7 +1751,8 @@ export class Editor {
    * The wheel. In drawing mode, with the width key held or after a tap on the scale key, it changes the brush. With
    * the scale key held, out of drawing mode, it changes the scale of the selection, and nothing else. Otherwise it
    * zooms around `p`, and what is held stays as it looks on the screen; with Shift, the scale of what is held stays a
-   * whole power of 2 away from what it was at the press: the closest to the zoom made.
+   * whole power of 2 away from what it was at the press: the closest to the zoom made. With Shift and nothing held,
+   * the view zooms by exactly 2 a notch: a notch in and a notch out come back to exactly the same view.
    */
   wheel(p: ScreenPoint, deltaY: number, modifiers: Modifiers = {}): void {
     const inkKey = INK_KEYS.find((key) => this.inkKeysHeld.has(key));
@@ -1751,7 +1772,7 @@ export class Editor {
       this.craneSelection(deltaY, modifiers.shift === true);
       return;
     }
-    const ratio = wheelZoomFactor(deltaY);
+    const ratio = modifiers.shift === true && this.grab === null && deltaY !== 0 ? (deltaY < 0 ? 2 : 0.5) : wheelZoomFactor(deltaY);
     this._camera = zoomAt(this._camera, this._viewport, p, ratio);
     if (this.recorder) {
       this.rope.zoomed(p, ratio); // the end of the stroke stays on the drawing, and looks larger or smaller on the screen

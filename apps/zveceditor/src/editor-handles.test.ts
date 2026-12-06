@@ -296,3 +296,60 @@ describe("R held and the pointer moving", () => {
     expect(editor.scene.handles?.kind).toBe("turn");
   });
 });
+
+describe("the mirror made on a double arrow of F", () => {
+  it("is told once, for the page to say it", () => {
+    const editor = selectedLine();
+    editor.setMirrorKeyHeld(true);
+    const at = editor.scene.handles?.at;
+    if (at === undefined) throw new Error("double arrows expected");
+    expect(editor.takeMirror()).toBeNull();
+    editor.pointerDown(at[1] as ScreenPoint, "primary");
+    editor.pointerUp();
+    expect(editor.takeMirror()).toBe("topBottom");
+    expect(editor.takeMirror()).toBeNull();
+    editor.pointerDown(at[2] as ScreenPoint, "primary");
+    editor.pointerUp();
+    expect(editor.takeMirror()).toBe("leftRight");
+  });
+});
+
+describe("Shift and the wheel, with nothing held", () => {
+  it("zoom the view by exactly 2 a notch, and come back to exactly the same view", () => {
+    const editor = new Editor(viewport);
+    const start = editor.camera;
+    const p = { x: 333.3, y: 123.7 };
+    editor.wheel(p, -100, { shift: true });
+    expect(editor.camera.zLevel - start.zLevel + Math.log2(editor.camera.factor / start.factor)).toBe(1);
+    editor.wheel(p, -100, { shift: true });
+    editor.wheel(p, 100, { shift: true });
+    editor.wheel(p, 100, { shift: true });
+    expect(editor.camera).toEqual(start);
+    editor.wheel(p, 100, { shift: true });
+    expect(editor.camera.zLevel - start.zLevel + Math.log2(editor.camera.factor / start.factor)).toBe(-1);
+    const camera = editor.camera;
+    editor.wheel(p, 0, { shift: true }); // a sideways scroll: nothing
+    expect(editor.camera).toEqual(camera);
+  });
+});
+
+describe("Shift and the primary button with a part of a group selected", () => {
+  it("take the whole object again", () => {
+    const editor = new Editor(viewport);
+    editor.setDrawKeyHeld(true); // two strokes in one hold of the drawing key: one group
+    for (const y of [100, 200]) {
+      editor.pointerDown({ x: 100, y }, "primary");
+      editor.pointerMove({ x: 200, y });
+      editor.pointerMove({ x: 300, y });
+      editor.pointerUp();
+    }
+    editor.setDrawKeyHeld(false);
+    editor.pointerDown({ x: 200, y: 200 }, "primary", 0, { alt: true });
+    editor.pointerUp();
+    expect(editor.selectedPart).not.toBeNull();
+    editor.pointerDown({ x: 600, y: 500 }, "primary", 0, { shift: true }); // on the bare page
+    editor.pointerUp();
+    expect(editor.selectedPart).toBeNull();
+    expect(editor.selection.size).toBe(1);
+  });
+});

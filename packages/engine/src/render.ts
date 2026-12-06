@@ -124,7 +124,8 @@ export function selectDrawableSections(
       if (outline.length > 0) drawable.push({ placed, projection: null, outline, background });
     } else {
       const projection = drawableProjection(placed, camera, viewport, options);
-      if (projection !== null) drawable.push({ placed, projection, outline: null, background });
+      // its box may touch the screen while its ink does not (the middle of a thick ring): then it is no background here
+      if (projection !== null) drawable.push({ placed, projection, outline: null, background: background && farOutline(placed, camera, viewport).length > 0 });
     }
   }
   return drawable;

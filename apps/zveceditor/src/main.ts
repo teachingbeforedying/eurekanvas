@@ -28,6 +28,7 @@ function storedPen(): Pen {
 }
 function choosePen(pen: Pen): void {
   editor.setPen(pen);
+  showMessage(describePen(editor.pen));
   try {
     localStorage.setItem(PEN_STORAGE_KEY, JSON.stringify(editor.pen));
   } catch {
@@ -325,9 +326,9 @@ function updateHud(): void {
     `move: drag an object, or the arrows (Shift: 10 pixels; nothing selected: the view)    Escape while dragging: everything back    the wheel while holding carries it in depth (Shift: by powers of 2)`,
     `change the scale of the selection: hold S and turn the wheel, or S + left button, away from its middle or towards it (Shift: by 2)`,
     `hold R, S or F with a selection: marks show what they do    F + left button on a double arrow: mirror the selection along it`,
-    `rectangle: drag from empty space; left to right takes what is inside, right to left what it touches`,
+    `rectangle: drag from empty space, or Shift + drag from anywhere (it adds); left to right takes what is inside, right to left what it touches`,
     `select all: Ctrl+A    what touches the screen: Space + Ctrl+A    delete: Delete    group: Shift+G    ungroup: Shift+B`,
-    `zoom: wheel (also while drawing)    move the view: right or middle button, or Space + left button`,
+    `zoom: wheel (also while drawing; Shift: by exactly 2)    move the view: right or middle button, or Space + left button`,
     `turn the view: with nothing selected, hold R and move the mouse around the middle (Shift: 15° steps)    R+Shift+H / R+Shift+G, or R+H / R+G with nothing selected: a quarter turn    R + release Space: straight`,
     `turn the selection: R + left button, around its middle (Shift: 15° steps)    R+H / R+G: a quarter turn    R + release Space: each object straight on the screen`,
     `mirror the selection: F+H (left and right)    F+V (top and bottom)    F + release Space: each object the right way and straight`,
@@ -372,6 +373,8 @@ canvas.addEventListener("pointerdown", (event) => {
     // drawing still works without the capture
   }
   syncButtons(event.buttons, position(event), event.timeStamp, { shift: event.shiftKey, alt: event.altKey, ctrl: event.ctrlKey || event.metaKey });
+  const mirrored = editor.takeMirror(); // F + left button on a double arrow
+  if (mirrored !== null) showMessage(mirroredMessage(mirrored));
   if (event.altKey && editor.selection.size > 0 && editor.depth.levels > 1) showMessage(`level ${editor.depth.level} of ${editor.depth.levels}`);
   invalidate();
 });
@@ -450,6 +453,11 @@ function inkKeyHeld(): boolean {
 }
 
 /** The objects changed: save them and draw them again. */
+/** What a mirror of the selection says. */
+function mirroredMessage(direction: "leftRight" | "topBottom"): string {
+  return direction === "leftRight" ? "mirrored from left to right" : "mirrored from top to bottom";
+}
+
 function edited(count: number): void {
   if (count === 0) return;
   changed();
@@ -550,7 +558,9 @@ window.addEventListener("keydown", (event) => {
         showMessage(editor.camera.mirror ? "view mirrored (F + release Space: back the right way)" : "view no longer mirrored");
         edited(1);
       } else {
-        edited(editor.mirrorSelection(direction));
+        const count = editor.mirrorSelection(direction);
+        if (count > 0) showMessage(mirroredMessage(direction));
+        edited(count);
       }
     }
   } else if (event.code === "Space") {

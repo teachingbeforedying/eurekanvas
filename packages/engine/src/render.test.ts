@@ -104,6 +104,16 @@ describe("selectDrawableSections", () => {
     expect(at(select([line], createCamera({ zLevel: 8, factor: 1.5625 }), square), 0).background).toBe(true); // 800, the width
   });
 
+  it("is no background where only its box touches the screen, not its ink: the empty middle of a thick ring", () => {
+    // a ring of radius 100, 10 units thick; at a scale of 128 its ink is 1280 pixels thick, its hole 24 320 pixels wide
+    const ring = stroke(Array.from({ length: 65 }, (_, i) => [100 * Math.cos((i * Math.PI) / 32), 100 * Math.sin((i * Math.PI) / 32)] as const), 0, 10);
+    const middle = select([ring], createCamera({ zLevel: 7 }), viewport);
+    expect(middle).toHaveLength(1); // its box holds the screen: it is drawn
+    expect(at(middle, 0).projection).not.toBeNull(); // close enough to be drawn as it is
+    expect(at(middle, 0).background).toBe(false);
+    expect(at(select([ring], createCamera({ center: pt(100, 0), zLevel: 7 }), viewport), 0).background).toBe(true); // on its ink
+  });
+
   it("finds what a turned view brings onto the screen", () => {
     const below = stroke([[0, 400], [0, 500]]); // below the screen in a straight view
     expect(select([below], camera, viewport)).toEqual([]);

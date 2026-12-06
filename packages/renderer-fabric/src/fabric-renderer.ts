@@ -42,8 +42,8 @@ const FRAME_PADDING = SELECTION_FRAME_PADDING;
 /** The marks of a held key around the selection: half the size of a cross, of a square, of a double arrow, the length of an arrowhead, and how long a curved arrow is along its arc, in pixels. */
 const HANDLE_CROSS = 5;
 const HANDLE_SQUARE = 4;
-const HANDLE_ARROW = 8;
-const HANDLE_HEAD = 4;
+const HANDLE_ARROW = 12;
+const HANDLE_HEAD = 5;
 const HANDLE_ARC = 22;
 
 /** Width of the lines of the marks, and of the white line under them, which keeps them visible on a dark page. */

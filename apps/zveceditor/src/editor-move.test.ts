@@ -159,20 +159,22 @@ describe("dragging an object", () => {
     expect(only(editor)).toBe(editor.items[1]);
   });
 
-  it("with Shift, adds the object at the press and moves everything; a click on a selected one removes it", () => {
+  it("with Shift, draws a rectangle even from an object, which adds what it takes and moves nothing; a click adds or removes", () => {
     const editor = new Editor(viewport);
     const a = drawLine(editor, { x: 100, y: 100 }, { x: 200, y: 100 });
     const b = drawLine(editor, { x: 100, y: 200 }, { x: 200, y: 200 });
-    const centers = [centerOf(a), centerOf(b)] as const;
     click(editor, { x: 150, y: 100 });
-    drag(editor, { x: 150, y: 200 }, { x: 170, y: 230 }, { shift: true });
+    const items = editor.items;
+    drag(editor, { x: 150, y: 200 }, { x: 90, y: 230 }, { shift: true }); // from b, right to left: it touches b
+    expect(editor.items).toBe(items); // nothing moved
+    expect(new Set(editor.selection)).toEqual(new Set([a, b]));
+    drag(editor, { x: 150, y: 200 }, { x: 170, y: 230 }, { shift: true }); // left to right: nothing entirely inside
     expect(editor.selection.size).toBe(2);
-    expect(samePoint(centerOf(editor.items[0] as Item), moved(centers[0], 20, 30))).toBe(true);
-    expect(samePoint(centerOf(editor.items[1] as Item), moved(centers[1], 20, 30))).toBe(true);
-    click(editor, { x: 170, y: 230 }, { shift: true }); // no move, on a selected one: removed
-    expect(only(editor)).toBe(editor.items[0]);
-    click(editor, { x: 170, y: 230 }, { shift: true }); // no move, on another one: added, and it stays
+    click(editor, { x: 150, y: 200 }, { shift: true }); // no move, on a selected one: removed
+    expect(only(editor)).toBe(a);
+    click(editor, { x: 150, y: 200 }, { shift: true }); // no move, on another one: added
     expect(editor.selection.size).toBe(2);
+    expect(editor.items).toBe(items);
   });
 
   it("with Ctrl, takes the object below at the press and moves it alone", () => {

@@ -335,7 +335,7 @@ La sélection doit servir à tout : assembler des fichiers, corriger un dessin, 
   - Avec Maj, ces deux gestes avancent par puissances de 2.
 - **Déplacer et tenir, précisé le 2026-11-08** :
   - Un appui sur un objet hors de la sélection le prend seul. Sur un objet de la sélection, glisser déplace toute la sélection, et un clic sans bouger ne garde que cet objet.
-  - Maj + appui sur un objet non sélectionné l'ajoute dès l'appui, et glisser déplace tout. Maj + clic sans bouger sur un objet sélectionné le retire.
+  - Maj + appui sur un objet non sélectionné l'ajoute dès l'appui, et glisser déplace tout. Maj + clic sans bouger sur un objet sélectionné le retire. (Changé le 2026-12-06 : Maj + glisser trace toujours un rectangle, voir « Les finitions de l'exploration ».)
   - Ctrl + appui prend l'objet du dessous dès l'appui, et glisser le déplace seul (Alt à l'origine, voir « L'altération »).
   - Le déplacement commence au-delà de 4 px ; l'objet rattrape alors le pointeur et le suit exactement.
   - On attrape l'encre seulement : l'intérieur du cadre pointillé ne compte pas.
@@ -964,3 +964,17 @@ Décisions dans « Les poignées : décisions ».
 - **Contrôle par mutation** : 27 modifications ; au premier passage, 9 survivaient : 3 lignes inutiles retirées (une garde, un test de sélection vide, un `return`), 5 trous dans les tests bouchés, et une survivante équivalente (la sorte des repères vérifiée par `mirrorHandleAt`, déjà garantie par l'ordre des gestes : `R` et `S` passent avant).
 - **Navigateur** (événements synthétiques) : les trois repères autour d'une sélection, ceux de `F` sur un objet tourné ; `F.lmb` sur ↔ retourne de gauche à droite ; `S.lmb` donne « ×1.5 » puis « ×2 » avec `Maj` ; `R.lmb` affiche l'angle ; aucune erreur.
 - **Pas vérifié** : à la main.
+
+## Les finitions de l'exploration (2026-12-06)
+
+Après l'exploration en dessinant (`docs/exploration-2026-12-06.md`), Sébastien a choisi ces finitions :
+
+- **Maj + glisser trace toujours un rectangle**, comme Inkscape, même en partant d'un objet : rien n'est pris ni porté à l'appui, et le rectangle ajoute ce qu'il prend à la sélection. Maj + clic sans bouger ajoute ou retire l'objet (Ctrl en plus : celui du dessous), comme avant ; avec une partie de groupe sélectionnée, l'objet entier revient. Avant, Maj + appui ajoutait l'objet dès l'appui et glisser déplaçait tout : il n'y avait aucun moyen de commencer un rectangle sur un objet dans un dessin chargé. Sébastien avait oublié s'il y avait une touche pour ça ; il n'y en avait pas.
+- **La bande des fonds** ne s'affiche plus quand seule la boîte d'un trait épais touche l'écran : de près, un fond doit aussi avoir son encre à l'écran (`farOutline` non vide), comme de loin. Le centre vide d'un anneau épais n'en montre plus.
+- **`P` dit le stylo** (« pen: raw »), comme `[` et `]` ; **le miroir est dit**, par `F.H`, `F.V` et `F.lmb` (« mirrored from left to right ») ; **les doubles flèches de `F`** sont plus grandes (24 px au lieu de 16, à 20 px du cadre, prises à 16 px).
+- **Le vert et le violet de la liste** passent à `#00cc00` et `#cc00cc` (40 % de luminosité au lieu de 25 %) : trois crans de `W` ne les mènent plus au noir.
+- **`Maj` + molette, rien n'étant porté, zoome la vue par 2 exactement** : un cran avant puis un cran arrière reviennent exactement à la même caméra. Avec un objet porté, `Maj` garde son rôle (l'objet par puissances de 2).
+
+**Pour plus tard**, son idée : enregistrer la couleur de la page comme un rectangle conteneur au `zIndex` le plus profond, à voir avec le chantier du `zIndex`. Aujourd'hui, `Ctrl+O` ajoute les objets d'un fichier sans changer la couleur de la page, qui est pourtant enregistrée dans le fichier.
+
+**Vérifié** : 567 tests (dont un anneau épais vu du centre, `Maj` + glisser depuis un trait, `Ctrl` + `Maj`, le retour à l'objet entier, le miroir dit une fois, `Maj.scroll` aller-retour exact) ; 13 mutations, toutes tuées (une survivait avant le test du retour à l'objet entier) ; dans le navigateur, `P` dit le stylo, `Maj` + glisser depuis un trait sélectionne deux traits sans rien déplacer, les flèches agrandies, « mirrored from left to right », deux crans de `Maj.scroll` agrandissent la vue de 4 ; aucune erreur.
