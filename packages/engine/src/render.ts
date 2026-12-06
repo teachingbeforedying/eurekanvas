@@ -20,6 +20,21 @@ export interface SelectionBand {
   readonly mode: RectangleMode;
 }
 
+/** How far the frame of the selection is drawn from its ink, in pixels. */
+export const SELECTION_FRAME_PADDING = 4;
+
+/** Marks around the selection that show what a held key does to it, in the coordinates of the screen. */
+export interface SelectionHandles {
+  /** `turn`: curved arrows past the corners of the frame; `scale`: squares on its corners; `mirror`: double arrows past the middles of its sides. */
+  readonly kind: "turn" | "scale" | "mirror";
+  /** The center of the frame, marked with a cross for `turn` and `scale`. */
+  readonly center: ScreenPoint;
+  /** The angle of the frame on the screen, in degrees, clockwise. */
+  readonly angle: number;
+  /** Where the marks are: past or on the four corners, or past the middles of the right, bottom, left and top sides. */
+  readonly at: readonly ScreenPoint[];
+}
+
 export interface Scene {
   readonly camera: Camera;
   readonly viewport: Viewport;
@@ -33,6 +48,8 @@ export interface Scene {
   readonly selectionFrame?: OrientedRectangle | null;
   /** When the selection is a part of a group: the frames of the groups around it, drawn more discreetly. */
   readonly parentFrames?: readonly OrientedRectangle[];
+  /** The marks of a held key around the selection, if any. */
+  readonly handles?: SelectionHandles | null;
   /** The rectangle being dragged to select, if any. */
   readonly band?: SelectionBand | null;
   /** The preview of the brush around the pointer, if it is shown: a disc as wide as the brush, of its ink. */

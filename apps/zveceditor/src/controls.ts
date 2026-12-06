@@ -133,12 +133,12 @@ export function drawingFileName(date: Date): string {
 export function describePen(pen: Pen, ropeNow: number | null = null): string {
   switch (pen.kind) {
     case "raw":
-      return `pen: raw   (S: next pen)`;
+      return `pen: raw   (P: next pen)`;
     case "fixed":
-      return `pen: smooth, rope of ${pen.length} px   (S: next pen, [ ]: shorter or longer rope)`;
+      return `pen: smooth, rope of ${pen.length} px   (P: next pen, [ ]: shorter or longer rope)`;
     case "speed": {
       const now = ropeNow === null ? "" : `, now ${Math.round(ropeNow)} px`;
-      return `pen: smooth, rope follows the speed: ${pen.lag} ms of lag, ${MIN_SPEED_ROPE} to ${SPEED_ROPE_MAX} px${now}   (S: next pen, [ ]: shorter or longer lag)`;
+      return `pen: smooth, rope follows the speed: ${pen.lag} ms of lag, ${MIN_SPEED_ROPE} to ${SPEED_ROPE_MAX} px${now}   (P: next pen, [ ]: shorter or longer lag)`;
     }
   }
 }

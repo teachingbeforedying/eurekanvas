@@ -1,6 +1,7 @@
 import { Circle, Color, FabricObject, Path, Rect, StaticCanvas, util } from "fabric";
 import {
   DEFAULT_BACKGROUND,
+  SELECTION_FRAME_PADDING,
   type DrawableSection,
   type Ink,
   type LocalPoint,
@@ -12,6 +13,7 @@ import {
   type ScreenBounds,
   type Section,
   type SectionProjection,
+  type SelectionHandles,
   type Viewport,
   farAxis,
   farPieces,
@@ -35,7 +37,18 @@ export interface FabricRendererOptions {
 }
 
 /** Space between the selected ink and its frame, in pixels. */
-const FRAME_PADDING = 4;
+const FRAME_PADDING = SELECTION_FRAME_PADDING;
+
+/** The marks of a held key around the selection: half the size of a cross, of a square, of a double arrow, the length of an arrowhead, and how long a curved arrow is along its arc, in pixels. */
+const HANDLE_CROSS = 5;
+const HANDLE_SQUARE = 4;
+const HANDLE_ARROW = 8;
+const HANDLE_HEAD = 4;
+const HANDLE_ARC = 22;
+
+/** Width of the lines of the marks, and of the white line under them, which keeps them visible on a dark page. */
+const HANDLE_LINE = 1.5;
+const HANDLE_HALO = 4;
 
 /** How far beyond the screen, in pixels, a side of the frame or of the rectangle is drawn at most. */
 const OFF_SCREEN_MARGIN = 10;
@@ -84,6 +97,59 @@ function toPathData(commands: readonly PathCommand[]): PathData {
     }
   });
   return data as unknown as PathData;
+}
+
+/**
+ * The marks of a held key, as path commands on the screen: the lines (a cross at the center, curved arrows around it
+ * past the corners, double arrows past the sides) and the boxes (squares on the corners).
+ */
+function handleMarks({ kind, center, angle, at }: SelectionHandles): { readonly lines: PathCommand[]; readonly boxes: PathCommand[] } {
+  const turn = turnOf(angle);
+  const lines: PathCommand[] = [];
+  const boxes: PathCommand[] = [];
+  const segment = (a: { x: number; y: number }, b: { x: number; y: number }): void => {
+    lines.push({ type: "M", x: a.x, y: a.y }, { type: "L", x: b.x, y: b.y });
+  };
+  // an arrowhead at `tip`, pointing along the unit vector `(dx, dy)`
+  const head = (tip: { x: number; y: number }, dx: number, dy: number): void => {
+    for (const side of [-1, 1]) {
+      const [c, s] = [Math.cos(0.6), side * Math.sin(0.6)];
+      segment(tip, { x: tip.x - HANDLE_HEAD * (dx * c - dy * s), y: tip.y - HANDLE_HEAD * (dx * s + dy * c) });
+    }
+  };
+  if (kind !== "mirror") {
+    for (const [x, y] of [[1, 0], [0, 1]] as const) {
+      const v = turned(turn, x * HANDLE_CROSS, y * HANDLE_CROSS);
+      segment({ x: center.x - v.x, y: center.y - v.y }, { x: center.x + v.x, y: center.y + v.y });
+    }
+  }
+  for (const [i, p] of at.entries()) {
+    if (kind === "scale") {
+      [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([x, y], k) => {
+        const v = turned(turn, (x as number) * HANDLE_SQUARE, (y as number) * HANDLE_SQUARE);
+        boxes.push({ type: k === 0 ? "M" : "L", x: p.x + v.x, y: p.y + v.y });
+      });
+      boxes.push({ type: "Z" });
+    } else if (kind === "turn") {
+      // along the circle around the center, through the mark, both ways: the way the selection turns
+      const radius = Math.hypot(p.x - center.x, p.y - center.y);
+      const middle = Math.atan2(p.y - center.y, p.x - center.x);
+      const half = HANDLE_ARC / 2 / radius;
+      const point = (a: number) => ({ x: center.x + radius * Math.cos(a), y: center.y + radius * Math.sin(a) });
+      const [from, to] = [point(middle - half), point(middle + half)];
+      lines.push({ type: "M", x: from.x, y: from.y }, { type: "A", radius, largeArc: false, sweep: true, x: to.x, y: to.y });
+      head(to, -Math.sin(middle + half), Math.cos(middle + half));
+      head(from, Math.sin(middle - half), -Math.cos(middle - half));
+    } else {
+      // left and right sides: along the frame's width; top and bottom: along its height
+      const u = i % 2 === 0 ? turned(turn, 1, 0) : turned(turn, 0, 1);
+      const [a, b] = [{ x: p.x - u.x * HANDLE_ARROW, y: p.y - u.y * HANDLE_ARROW }, { x: p.x + u.x * HANDLE_ARROW, y: p.y + u.y * HANDLE_ARROW }];
+      segment(a, b);
+      head(b, u.x, u.y);
+      head(a, -u.x, -u.y);
+    }
+  }
+  return { lines, boxes };
 }
 
 /** The engine's path commands as an SVG path, for a `Path2D`. */
@@ -500,6 +566,7 @@ export class FabricRenderer implements Renderer {
       const frame = rectangleOnScreen(scene.camera, scene.viewport, scene.selectionFrame);
       if (placeFrame(this.frame, frame, scene.viewport)) next.push(this.frame);
     }
+    if (scene.handles) next.push(...this.handlesFor(scene.handles));
     if (scene.band) {
       const { from, to, mode } = scene.band;
       const box = { left: Math.min(from.x, to.x), top: Math.min(from.y, to.y), right: Math.max(from.x, to.x), bottom: Math.max(from.y, to.y) };
@@ -776,6 +843,27 @@ export class FabricRenderer implements Renderer {
     place(path, ON_THE_SCREEN);
     this.backgroundFrame = { width, height, path };
     return path;
+  }
+
+  /** The marks of a held key around the selection: a white line under blue ones, and white squares edged in blue. */
+  private handlesFor(handles: SelectionHandles): Path[] {
+    const { lines, boxes } = handleMarks(handles);
+    const shapes: Path[] = [];
+    if (lines.length > 0) {
+      for (const [stroke, strokeWidth] of [["#ffffff", HANDLE_HALO], [this.selectionColor, HANDLE_LINE]] as const) {
+        const path = this.pathOf(lines);
+        path.set({ fill: "", stroke, strokeWidth, strokeLineCap: "round", strokeLineJoin: "round" });
+        place(path, ON_THE_SCREEN);
+        shapes.push(path);
+      }
+    }
+    if (boxes.length > 0) {
+      const path = this.pathOf(boxes);
+      path.set({ fill: "#ffffff", stroke: this.selectionColor, strokeWidth: HANDLE_LINE });
+      place(path, ON_THE_SCREEN);
+      shapes.push(path);
+    }
+    return shapes;
   }
 
   private pathOf(commands: readonly PathCommand[]): Path {

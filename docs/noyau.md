@@ -928,3 +928,39 @@ Décisions dans « La couleur : décisions » (« Des intervalles de couleur uni
 ## Hors périmètre de ce tronçon
 
 Objets et slots, maths, défis, sauvegarde, sélection, pixels parfaits (zpixeleditor), serveur et déploiement.
+
+## Les poignées : décisions (2026-12-06)
+
+Sébastien voulait des poignées pour tourner les objets, comme fabric ou paint.net. La sélection avait été décidée « sans poignées » le 2026-10-25 ; la rotation passait par `R.lmb`, l'échelle par `1.scroll`.
+
+**Décisions de Sébastien** :
+- **Rotation et coins** : une rotation, et l'échelle par les coins, sans déformer (les objets gardent des similitudes : pas d'étirement dans un seul sens, qui demanderait des transformations affines partout).
+- **Rotation juste hors des coins**, comme paint.net, et **autour du centre du cadre**, pour la rotation comme pour l'échelle.
+- **Les repères ne s'affichent qu'avec une touche tenue**, fidèle à « plus de menus » : `R` tenu montre la croix du centre et une flèche courbe hors de chaque coin ; ce n'est qu'un repère, `R.lmb` tourne toujours où l'on clique, et l'angle s'affiche pendant qu'on tourne (« 37.5° »).
+- **Tout ce que faisait `1` passe sur `S`** : `S.scroll` change l'échelle de la sélection (`Maj` : par 2), `S` tapé en traçant change l'épaisseur pour ce trait seulement. `S` tenu montre des carrés sur les coins et la croix ; **`S.lmb` partout**, comme `R.lmb` : l'échelle suit la distance du pointeur au centre (deux fois plus loin, deux fois plus grand), `Maj` par puissances de 2, le facteur affiché (« ×1.5 »).
+- **`P` change de stylo** (brut, corde fixe, corde-vitesse), au lieu de `S`. **`1` est libre.**
+- **`F` tenu montre des doubles flèches** : ↔ hors des côtés gauche et droit, ↕ au-dessus et au-dessous ; `F.lmb` sur l'une retourne la sélection autour du centre.
+
+**Mes choix, à juger** :
+- les repères suivent le cadre tel qu'on le voit : celui d'un objet tourné seul, sinon les axes du dessin ; `F.lmb` sur une double flèche retourne selon les axes du cadre (un objet tourné de 30° se retourne sur ses propres axes, son cadre ne bouge pas), alors que `F.H` et `F.V` retournent selon l'écran ;
+- en bleu, la couleur de la sélection, sur un trait blanc plus large, pour se voir sur une page sombre ; les flèches de `R` à 12 px des coins, le long de la diagonale, sur le cercle autour du centre ; celles de `F` à 16 px des côtés, prises à 12 px ;
+- avec plusieurs touches tenues : les repères de `R`, sinon de `S`, sinon de `F` ; aucun en mode dessin ;
+- `S.lmb` sans sélection ne fait rien, pas même sélectionner ; pressé trop près du centre (8 px), la distance compte depuis l'endroit où le pointeur en sort ; un geste sans changement n'est pas une action ; `Échap` remet tout ;
+- `F.lmb` loin des flèches est un clic ordinaire.
+
+**Précisé ensuite** (le même jour) : avec une sélection, `R.move` ne fait plus tourner la vue ; `R` tenu ne montre que les repères, et seul `R.lmb` tourne la sélection. Sans sélection, `R.move` tourne la vue comme avant ; pour tourner la vue avec une sélection, on désélectionne d'abord (son choix, plutôt que `R.Maj.move`). Une exception, à sa demande : en portant un objet (bouton gauche tenu dessus), `R.move` tourne encore la vue autour de lui, qui reste à l'écran et se retrouve tourné dans le dessin.
+
+## Les poignées : livraison (2026-12-06)
+
+Décisions dans « Les poignées : décisions ».
+
+- **Moteur** : `Scene.handles` (`SelectionHandles` : sorte, centre, angle à l'écran, positions des repères) et `SELECTION_FRAME_PADDING` (4 px), partagé par l'éditeur et le rendu.
+- **Éditeur** : `handles` calcule les repères à partir du cadre à l'écran ; `scalingSelection` sur le modèle de `turningSelection` (depuis les objets du début, une seule action, `Échap`) ; `mirrorHandleAt` et `mirrorSelectionAlongFrame` ; `selectionGesture` pour le message. Les côtés d'un `OrientedRectangle` suivent des axes tournés de `-angle` : la droite du miroir est à `-angle + 90°` (une première version, à `+angle`, retournait mal un objet tourné : le test l'a montré).
+- **Page** : `S` lu par sa place (`KeyS`) comme l'était `1` ; `P` pour le stylo ; `R`, `S`, `F` redessinent à l'appui et au relâchement ; le message suit le geste ; l'aide est à jour.
+- **Rendu** : `handleMarks` fait les traits (croix, flèches courbes en arc autour du centre, doubles flèches, pointes) et les carrés ; trois `Path` (un trait blanc de 4 px, le trait bleu de 1,5 px, les carrés blancs bordés de bleu).
+
+**Vérifié** :
+- **Tests** : 15 nouveaux (`editor-handles.test.ts`) : les repères de chaque touche et leur ordre, ceux d'un objet tourné d'un quart de tour, `S.lmb` libre, par puissances de 2, depuis le centre, `Échap`, sans changement, sans sélection, la molette ; l'angle affiché, par crans avec `Maj` ; `F.lmb` sur chaque flèche comme `F.H` / `F.V`, sur un objet tourné, et loin des flèches.
+- **Contrôle par mutation** : 27 modifications ; au premier passage, 9 survivaient : 3 lignes inutiles retirées (une garde, un test de sélection vide, un `return`), 5 trous dans les tests bouchés, et une survivante équivalente (la sorte des repères vérifiée par `mirrorHandleAt`, déjà garantie par l'ordre des gestes : `R` et `S` passent avant).
+- **Navigateur** (événements synthétiques) : les trois repères autour d'une sélection, ceux de `F` sur un objet tourné ; `F.lmb` sur ↔ retourne de gauche à droite ; `S.lmb` donne « ×1.5 » puis « ×2 » avec `Maj` ; `R.lmb` affiche l'angle ; aucune erreur.
+- **Pas vérifié** : à la main.

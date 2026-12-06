@@ -17,9 +17,11 @@ import {
   type ScreenPoint,
   type Section,
   type SelectionBand,
+  type SelectionHandles,
   type Stroke,
   type Transform,
   type Viewport,
+  SELECTION_FRAME_PADDING,
   StrokeRecorder,
   add,
   composeTransforms,
@@ -49,6 +51,7 @@ import {
   placedAlone,
   placedSections,
   rectangleCenter,
+  rectangleOnScreen,
   replacedPart,
   rotateAt,
   samePlace,
@@ -59,6 +62,8 @@ import {
   selectionFrame,
   shift,
   shortestAngle,
+  turnOf,
+  turned,
   turnedAround,
   uprightAngle,
   withInk,
@@ -212,6 +217,15 @@ export const TURN_STEP_DEGREES = 15;
 
 /** Pointer positions this close to the middle of the screen, in pixels, do not turn the view: their angle is too unsteady. */
 export const TURN_DEAD_ZONE_PIXELS = 8;
+
+/** How far past the corners of the frame of the selection, in pixels, the curved arrows of `R` are. */
+export const TURN_HANDLE_OFFSET = 12;
+
+/** How far past the middles of the sides of the frame, in pixels, the double arrows of `F` are. */
+export const MIRROR_HANDLE_OFFSET = 16;
+
+/** How close to a double arrow of `F`, in pixels, the primary button takes it. */
+export const MIRROR_HANDLE_REACH = 12;
 
 export type Button = "primary" | "middle" | "secondary";
 
@@ -456,6 +470,19 @@ export class Editor {
     swept: number;
     done: number;
   } | null = null;
+  /**
+   * The selection being scaled by the pointer, with the scale key and the primary button: around the exact center of
+   * its frame, from the objects as they were when the button was pressed. `from` is how far the pointer was from the
+   * center, in pixels, once it was far enough to count; `done` the scale the objects have now, as a zoom.
+   */
+  private scalingSelection: {
+    readonly center: Point;
+    readonly before: readonly Item[];
+    readonly selected: readonly Item[];
+    readonly part: Part | null;
+    from: number | null;
+    done: { readonly zLevel: number; readonly factor: number };
+  } | null = null;
   /** The part of the selected object that is selected instead of the whole of it, if any. */
   private _part: Part | null = null;
   /** How many levels the object under the last press with Alt has, itself included. */
@@ -516,11 +543,52 @@ export class Editor {
       selectedSections: shape.sections,
       selectionFrame: shape.frame,
       parentFrames: shape.parents,
+      handles: this.handles,
       band: this.band,
       brush: this.brush,
       swatch: this.swatch,
       background: this._background,
     };
+  }
+
+  /**
+   * The marks of the key held around the selection, out of the drawing mode: with the turning key (`R`), curved
+   * arrows past the corners of its frame; with the scale key (`S`), squares on its corners; with the mirror key
+   * (`F`), double arrows past the middles of its sides. They follow the frame as it is on the screen.
+   */
+  get handles(): SelectionHandles | null {
+    const kind = this.turning ? "turn" : this.craneKeyHeld ? "scale" : this.mirrorKeyHeld ? "mirror" : null;
+    if (kind === null || this.isDrawingMode) return null;
+    const frame = this.shapeOfSelection().frame;
+    if (frame === null) return null;
+    const { center, width, height, angle } = rectangleOnScreen(this._camera, this._viewport, frame);
+    if (!(Number.isFinite(center.x) && Number.isFinite(center.y) && Number.isFinite(width) && Number.isFinite(height))) return null;
+    const turn = turnOf(angle);
+    const [w, h] = [width / 2 + SELECTION_FRAME_PADDING, height / 2 + SELECTION_FRAME_PADDING];
+    const place = ([x, y]: readonly [number, number]): ScreenPoint => {
+      const v = turned(turn, x, y);
+      return { x: center.x + v.x, y: center.y + v.y };
+    };
+    const corners = [[w, -h], [w, h], [-w, h], [-w, -h]] as const;
+    const past = (x: number, y: number, by: number): [number, number] => [x * (1 + by / Math.hypot(x, y)), y * (1 + by / Math.hypot(x, y))];
+    const at =
+      kind === "scale"
+        ? corners.map(place)
+        : kind === "turn"
+          ? corners.map(([x, y]) => place(past(x, y, TURN_HANDLE_OFFSET)))
+          : ([[w + MIRROR_HANDLE_OFFSET, 0], [0, h + MIRROR_HANDLE_OFFSET], [-w - MIRROR_HANDLE_OFFSET, 0], [0, -h - MIRROR_HANDLE_OFFSET]] as const).map(place);
+    return { kind, center, angle, at };
+  }
+
+  /**
+   * What the pointer is doing to the selection, in a few words, while it turns or scales it: the angle turned
+   * (`-37.5°`) or the scale (`×1.5`). `null` otherwise.
+   */
+  get selectionGesture(): string | null {
+    if (this.turningSelection !== null) return `${Number(this.turningSelection.done.toFixed(1))}°`;
+    const scaling = this.scalingSelection;
+    if (scaling === null) return null;
+    return `×${Number((2 ** scaling.done.zLevel * scaling.done.factor).toPrecision(3))}`;
   }
 
   /** A section of the stroke being drawn, with its inks, as the scene shows it. */
@@ -848,7 +916,7 @@ export class Editor {
 
   /** A stroke, or a gesture on the selection, is under way: the objects must not change meanwhile. */
   private get isBusy(): boolean {
-    return this.isDrawing || this.grab !== null || this.turningSelection !== null;
+    return this.isDrawing || this.grab !== null || this.turningSelection !== null || this.scalingSelection !== null;
   }
 
   /** The view follows the pointer. */
@@ -886,6 +954,17 @@ export class Editor {
           this.startTurningSelection();
           return;
         }
+        if (this.craneKeyHeld) {
+          // the scale key is held: the button scales the selection, and does not select
+          this.startScalingSelection(p);
+          return;
+        }
+        const side = this.mirrorHandleAt(p);
+        if (side !== null) {
+          // the mirror key is held, and the button is on one of its double arrows
+          this.mirrorSelectionAlongFrame(side);
+          return;
+        }
         // the drawing key must be held before the press to draw: without it, the button selects
         this.pressAt(p, modifiers);
         return;
@@ -913,8 +992,12 @@ export class Editor {
     this.pointerInside = true;
     if (this.turningSelection) {
       this.turnSelectionByPointer(p, modifiers.shift === true);
+    } else if (this.scalingSelection) {
+      this.scaleSelectionByPointer(p, modifiers.shift === true);
     } else if (this.turning) {
-      this.turnByPointer(p, modifiers.shift === true);
+      // with a selection, the turning key shows its marks, and only the primary button turns it: the view stays,
+      // unless what is held is being carried (the view turns around it, as it stays on the screen)
+      if (this.turnsView) this.turnByPointer(p, modifiers.shift === true);
     } else if (this.isMovingView) {
       this._camera = pan(this._camera, dx, dy);
       // the content follows the pointer, and so does the end of the stroke that is paused
@@ -972,6 +1055,12 @@ export class Editor {
     if (turning) {
       this.turningSelection = null;
       if (turning.done !== 0) this.history.push(turning.before); // the whole gesture is one action
+      return null;
+    }
+    const scaling = this.scalingSelection;
+    if (scaling) {
+      this.scalingSelection = null;
+      if (scaling.done.zLevel !== 0 || scaling.done.factor !== 1) this.history.push(scaling.before); // one action
       return null;
     }
     const press = this.press;
@@ -1157,9 +1246,10 @@ export class Editor {
       }
       return;
     }
-    const turning = this.turningSelection;
+    const turning = this.turningSelection ?? this.scalingSelection;
     if (turning) {
       this.turningSelection = null;
+      this.scalingSelection = null;
       this.setItems(turning.before);
       this.select(turning.selected);
       this._part = turning.part;
@@ -1480,8 +1570,9 @@ export class Editor {
   }
 
   /**
-   * The scale key (`1`) was pressed or released: while it is held, the wheel changes the scale of the selection.
-   * Tapped with the drawing key held or during a stroke, it makes the wheel change the brush for this stroke only.
+   * The scale key (`S`) was pressed or released: while it is held, the wheel changes the scale of the selection, and
+   * so does the pointer with the primary button. Tapped with the drawing key held or during a stroke, it makes the
+   * wheel change the brush for this stroke only.
    */
   setCraneKeyHeld(held: boolean): void {
     if (this.craneKeyHeld && !held && this.isDrawingMode) this.elasticFrom ??= this._brushWidth;
@@ -1495,6 +1586,68 @@ export class Editor {
     const frame = this.shapeOfSelection().frame;
     if (frame === null) return;
     this.turningSelection = { center: rectangleCenter(frame), before: this.finished, selected: [...this._selection], part: this._part, swept: 0, done: 0 };
+  }
+
+  /** The primary button was pressed at `p` with the scale key: the pointer will scale the selection around the center of its frame. */
+  private startScalingSelection(p: ScreenPoint): void {
+    const frame = this.shapeOfSelection().frame;
+    if (frame === null) return;
+    const center = rectangleCenter(frame);
+    const seen = worldToScreen(this._camera, this._viewport, center);
+    const from = Math.hypot(p.x - seen.x, p.y - seen.y);
+    this.scalingSelection = {
+      center,
+      before: this.finished,
+      selected: [...this._selection],
+      part: this._part,
+      from: from < TURN_DEAD_ZONE_PIXELS ? null : from,
+      done: { zLevel: 0, factor: 1 },
+    };
+  }
+
+  /**
+   * The selection, scaled as far as the pointer has gone from the center of its frame since the press: twice as far,
+   * twice as large; with `powersOfTwo`, the closest power of 2. Too close to the center, the pointer changes nothing
+   * (and the distance counts from where it leaves that zone, if it started there).
+   */
+  private scaleSelectionByPointer(p: ScreenPoint, powersOfTwo: boolean): void {
+    const scaling = this.scalingSelection;
+    if (scaling === null) return;
+    const seen = worldToScreen(this._camera, this._viewport, scaling.center);
+    const distance = Math.hypot(p.x - seen.x, p.y - seen.y);
+    if (distance < TURN_DEAD_ZONE_PIXELS) return;
+    scaling.from ??= distance;
+    const ratio = distance / scaling.from;
+    const done = powersOfTwo ? { zLevel: Math.round(Math.log2(ratio)), factor: 1 } : normalizeZoom(0, ratio);
+    if (done.zLevel === scaling.done.zLevel && done.factor === scaling.done.factor) return;
+    scaling.done = done;
+    // from the objects as they were, so that nothing adds up
+    const { items, reselect } = this.changed(scaling.before, scaling.selected, scaling.part, (item) =>
+      withTransform(item, scaledAround(transformOf(item), scaling.center, done.zLevel, done.factor)),
+    );
+    this.setItems(items);
+    reselect();
+  }
+
+  /** Which double arrow of the mirror key is at `p`, if it is shown: `leftRight` on the right or left side, `topBottom` above or below. */
+  private mirrorHandleAt(p: ScreenPoint): "leftRight" | "topBottom" | null {
+    const handles = this.handles;
+    if (handles?.kind !== "mirror") return null;
+    const index = handles.at.findIndex((at) => Math.hypot(p.x - at.x, p.y - at.y) <= MIRROR_HANDLE_REACH);
+    return index < 0 ? null : index % 2 === 0 ? "leftRight" : "topBottom";
+  }
+
+  /**
+   * Mirrors the selection around the center of its frame, across the frame's own axes: from left to right, or from
+   * top to bottom, as the frame stands. One action.
+   */
+  private mirrorSelectionAlongFrame(direction: "leftRight" | "topBottom"): void {
+    const frame = this.shapeOfSelection().frame;
+    if (frame === null) return;
+    const center = rectangleCenter(frame);
+    // the sides of the frame follow axes turned by `-angle` (see `OrientedRectangle`)
+    const line = -frame.angle + (direction === "leftRight" ? 90 : 0);
+    this.changeSelected((item) => withTransform(item, mirroredAcross(transformOf(item), center, line)));
   }
 
   /** As `turnByPointer`, around the center of the selection's frame; with `steps`, by steps of the angle turned. */
@@ -1617,15 +1770,23 @@ export class Editor {
     this.viewChanged();
   }
 
-  /** The turning key (`R`) was pressed or released: while it is held, the pointer turns the view. */
+  /**
+   * The turning key (`R`) was pressed or released: while it is held, the pointer turns the view when nothing is
+   * selected, or while what is held is carried; otherwise the primary button turns the selection, and the view stays.
+   */
   setTurnKeyHeld(held: boolean): void {
     const angle = this._camera.angle;
     this.turning = held ? { start: angle, swept: 0, at: angle } : null;
   }
 
-  /** The turning key is held: the pointer turns the view. */
+  /** The turning key is held with nothing selected, or while what is held is carried: the pointer turns the view. */
   get isTurningView(): boolean {
-    return this.turning !== null;
+    return this.turning !== null && this.turnsView;
+  }
+
+  /** Whether the pointer would turn the view with the turning key: nothing is selected, or what is held is carried. */
+  private get turnsView(): boolean {
+    return this._selection.size === 0 || this.grab !== null;
   }
 
   /** Turns the view by `degrees`, clockwise, around the middle of the screen. A quarter turn is exact. */

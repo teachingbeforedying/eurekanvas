@@ -315,7 +315,7 @@ function updateHud(): void {
     `zoom 2^${log2Scale(camera).toFixed(2)}   (level ${camera.zLevel}, factor ${camera.factor.toFixed(3)})   angle ${Number(camera.angle.toFixed(2))}°${camera.mirror ? "   mirrored" : ""}`,
     `objects ${editor.items.length} · selected ${editor.selection.size} · strokes ${stats.strokes} · sections ${stats.sections} · points ${stats.points} · drawn sections ${renderer.drawnSections}`,
     describePen(editor.pen, editor.ropeNow),
-    `brush: ${Number(editor.brushWidth.toFixed(1))} px   (hold ² and B, turn the wheel; tap 1 while drawing: for this stroke only)`,
+    `brush: ${Number(editor.brushWidth.toFixed(1))} px   (hold ² and B, turn the wheel; tap S while drawing: for this stroke only)`,
     `brush ink: ${describeInk(editor.ink)}   ink: ${describeInk(editor.generalInk)}   page: ${colorName(editor.background)}`,
     `automatic save in this browser: ${autosave}`,
     ``,
@@ -323,11 +323,12 @@ function updateHud(): void {
     `select: left button (Shift: add or remove, Ctrl: the object below)    deselect: Escape or a click on empty space`,
     `alter a part of a group without breaking it: Alt + click goes one level down, Shift + Alt + click one level up; then move, turn, scale or delete it`,
     `move: drag an object, or the arrows (Shift: 10 pixels; nothing selected: the view)    Escape while dragging: everything back    the wheel while holding carries it in depth (Shift: by powers of 2)`,
-    `change the scale of the selection: hold 1 and turn the wheel (Shift: by 2)`,
+    `change the scale of the selection: hold S and turn the wheel, or S + left button, away from its middle or towards it (Shift: by 2)`,
+    `hold R, S or F with a selection: marks show what they do    F + left button on a double arrow: mirror the selection along it`,
     `rectangle: drag from empty space; left to right takes what is inside, right to left what it touches`,
     `select all: Ctrl+A    what touches the screen: Space + Ctrl+A    delete: Delete    group: Shift+G    ungroup: Shift+B`,
     `zoom: wheel (also while drawing)    move the view: right or middle button, or Space + left button`,
-    `turn the view: hold R and move the mouse around the middle (Shift: 15° steps)    R+Shift+H / R+Shift+G, or R+H / R+G with nothing selected: a quarter turn    R + release Space: straight`,
+    `turn the view: with nothing selected, hold R and move the mouse around the middle (Shift: 15° steps)    R+Shift+H / R+Shift+G, or R+H / R+G with nothing selected: a quarter turn    R + release Space: straight`,
     `turn the selection: R + left button, around its middle (Shift: 15° steps)    R+H / R+G: a quarter turn    R + release Space: each object straight on the screen`,
     `mirror the selection: F+H (left and right)    F+V (top and bottom)    F + release Space: each object the right way and straight`,
     `mirror the view: F+Shift+H / F+Shift+V, or F+H / F+V with nothing selected    F + release Space: the right way and straight`,
@@ -383,6 +384,8 @@ canvas.addEventListener("pointermove", (event) => {
     syncButtons(each.buttons, p, each.timeStamp);
     editor.pointerMove(p, each.timeStamp, { shift: each.shiftKey });
   }
+  const gesture = editor.selectionGesture; // the angle or the scale, while the pointer turns or scales the selection
+  if (gesture !== null) showMessage(gesture);
   pointer = position(event);
   if (editor.isMovingView || editor.isTurningView) changed();
   invalidate();
@@ -497,9 +500,12 @@ window.addEventListener("keydown", (event) => {
       editor.setWidthKeyHeld(true);
       invalidate(); // the brush appears around the pointer
     }
-  } else if (!ctrl && event.code === "Digit1") {
-    // the scale key, read by its place: 1 needs Shift on a French keyboard
-    if (!event.repeat) editor.setCraneKeyHeld(true);
+  } else if (!ctrl && event.code === "KeyS") {
+    // the scale key, read by its place
+    if (!event.repeat) {
+      editor.setCraneKeyHeld(true);
+      invalidate(); // its marks appear around the selection
+    }
   } else if (plain && event.key.startsWith("Arrow")) {
     event.preventDefault(); // instead of scrolling the page
     const step = event.shiftKey ? 10 : 1;
@@ -515,6 +521,7 @@ window.addEventListener("keydown", (event) => {
     if (!event.repeat) {
       rDown = true;
       editor.setTurnKeyHeld(true);
+      invalidate(); // its marks appear around the selection
     }
   } else if (rDown && (event.key.toLowerCase() === "h" || event.key.toLowerCase() === "g")) {
     // a quarter turn, H clockwise, G the other way: of the selection; of the view with Shift, or without a selection
@@ -531,6 +538,7 @@ window.addEventListener("keydown", (event) => {
     if (!event.repeat) {
       fDown = true;
       editor.setMirrorKeyHeld(true);
+      invalidate(); // its marks appear around the selection
     }
   } else if (fDown && (event.key.toLowerCase() === "h" || event.key.toLowerCase() === "v")) {
     // a mirror as seen on the screen, H from left to right, V from top to bottom: of the selection; of the view with
@@ -601,7 +609,7 @@ window.addEventListener("keydown", (event) => {
     editor.resetView();
     changed();
     invalidate();
-  } else if (plain && event.key.toLowerCase() === "s") {
+  } else if (plain && event.key.toLowerCase() === "p") {
     choosePen(nextPen(editor.pen));
     invalidate();
   } else if (event.key === "[" || event.key === "]") {
@@ -623,7 +631,10 @@ window.addEventListener("keyup", (event) => {
     invalidate();
   }
   if (event.key === "Alt") event.preventDefault(); // Firefox opens its menu bar when Alt is released
-  if (event.code === "Digit1") editor.setCraneKeyHeld(false);
+  if (event.code === "KeyS") {
+    editor.setCraneKeyHeld(false);
+    invalidate();
+  }
   if (event.key.toLowerCase() === "b") {
     editor.setWidthKeyHeld(false);
     invalidate();
@@ -631,10 +642,12 @@ window.addEventListener("keyup", (event) => {
   if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "r") {
     rDown = false;
     editor.setTurnKeyHeld(false);
+    invalidate();
   }
   if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "f") {
     fDown = false;
     editor.setMirrorKeyHeld(false);
+    invalidate();
   }
   if (event.code === "Space") {
     editor.setSpaceHeld(false);

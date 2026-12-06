@@ -459,7 +459,7 @@ describe("the arrows", () => {
   });
 });
 
-describe("changing the scale of the selection with 1 and the wheel", () => {
+describe("changing the scale of the selection with S and the wheel", () => {
   it("scales it around its center by a wheel step, the view staying where it is", () => {
     const editor = new Editor(viewport);
     const start = line(editor);

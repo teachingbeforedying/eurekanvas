@@ -94,9 +94,11 @@ export {
   type Renderer,
   type Scene,
   type SelectionBand,
+  type SelectionHandles,
   type SelectionOptions,
   DEFAULT_MAX_REACH_PIXELS,
   DEFAULT_MIN_PIXELS,
+  SELECTION_FRAME_PADDING,
   selectDrawableSections,
 } from "./render";
 export {
