@@ -10,6 +10,7 @@ import {
   ORIGIN,
   type OrientedRectangle,
   type Part,
+  type PathCommand,
   type PlacedSection,
   type Point,
   type RectangleMode,
@@ -27,10 +28,13 @@ import {
   composeTransforms,
   createCamera,
   createTransform,
+  endGap,
+  fillOutline,
   followingView,
   inkAt,
   inkOf,
   insertedIn,
+  insideFill,
   mixInks,
   sameInk,
   isBackground,
@@ -66,6 +70,7 @@ import {
   turned,
   turnedAround,
   uprightAngle,
+  withFill,
   withInk,
   withPointInks,
   withTransform,
@@ -78,6 +83,76 @@ import { Rope } from "./rope";
 
 type BrushPreview = NonNullable<Scene["brush"]>;
 type Swatch = NonNullable<Scene["swatch"]>;
+type FillPreview = NonNullable<Scene["fillPreview"]>;
+
+/** The fill tools that `².F` + wheel goes through: only those that work so far. */
+export const FILL_TOOLS = ["stroke"] as const;
+export type FillTool = (typeof FILL_TOOLS)[number];
+
+/** How far apart, on the screen, the ends of a stroke may be for it to be closed, and filled. */
+export const FILL_CLOSING_PIXELS = 8;
+
+/**
+ * What `².F` + the primary button did: filled the stroke around the pointer with the ink of the brush, or emptied it
+ * (a transparent brush); nothing, because that stroke is not closed (its ends are `gap` pixels apart, ink to ink),
+ * or because no stroke is around the pointer.
+ */
+export type FillReport =
+  | { readonly kind: "filled"; readonly ink: Ink }
+  | { readonly kind: "emptied" }
+  | { readonly kind: "notClosed"; readonly gap: number }
+  | { readonly kind: "nothing" };
+
+/** A stroke of a top-level object, by its path in it (empty for the object itself), and its sections in `placedSections(object)`. */
+interface StrokeAt {
+  readonly path: readonly number[];
+  readonly start: number;
+  readonly end: number;
+}
+
+/** The strokes of an object, in drawing order. */
+function strokesIn(item: Item, path: readonly number[] = [], start = 0): StrokeAt[] {
+  if (!isGroup(item)) return [{ path, start, end: start + placedSections(item).length }];
+  const found: StrokeAt[] = [];
+  let at = start;
+  item.items.forEach((child, index) => {
+    found.push(...strokesIn(child, [...path, index], at));
+    at += placedSections(child).length;
+  });
+  return found;
+}
+
+/** The object with the stroke at the end of `path` (the object itself when it is empty) replaced by `change(stroke)`. */
+function changedAt(item: Item, path: readonly number[], change: (stroke: PlacedStroke) => PlacedStroke): Item {
+  const [index, ...rest] = path;
+  if (index === undefined) return change(item as PlacedStroke);
+  const group = item as Group;
+  return { ...group, items: group.items.map((child, i) => (i === index ? changedAt(child, rest, change) : child)) };
+}
+
+/** The stroke at the end of `path` in an object. */
+function strokeAt(item: Item, path: readonly number[]): PlacedStroke {
+  return path.reduce<Item>((each, index) => (each as Group).items[index] as Item, item) as PlacedStroke;
+}
+
+/** The area inside a polygon of path commands (its lines only), in square pixels. */
+function areaOf(commands: readonly PathCommand[]): number {
+  let twice = 0;
+  let first: ScreenPoint | null = null;
+  let previous: ScreenPoint | null = null;
+  for (const command of commands) {
+    if (command.type === "Z") {
+      if (first !== null && previous !== null) twice += previous.x * first.y - first.x * previous.y;
+      first = previous = null;
+    } else if (command.type === "M" || command.type === "L") {
+      const p = { x: command.x, y: command.y };
+      if (command.type === "M" || first === null) first = p;
+      else if (previous !== null) twice += previous.x * p.y - p.x * previous.y;
+      previous = p;
+    }
+  }
+  return Math.abs(twice) / 2;
+}
 
 /** The same wheel step as the previous version of the engine: one notch (a `deltaY` of 100) is a factor of 1.2 or 0.8. */
 export const WHEEL_STEP = 1 / 500;
@@ -399,6 +474,11 @@ export class Editor {
   private drawKeyHeld = false;
   /** The mirror key (`F`) is held: the stroke being drawn is paused. */
   private mirrorKeyHeld = false;
+  /** `F` was pressed while the drawing key was held and no stroke was open: the fill, until either key is released. */
+  private filling = false;
+  private _fillTool: FillTool = "stroke";
+  /** What the last fill did, until it is taken. */
+  private fillReport: FillReport | null = null;
   /**
    * While the drawing key is held (and until the stroke it was held for ends): how many strokes were drawn,
    * each one its own action, still in the drawing. They become one object when the hold ends.
@@ -590,7 +670,81 @@ export class Editor {
       brush: this.brush,
       swatch: this.swatch,
       background: this._background,
+      fillPreview: this.fillPreview,
     };
+  }
+
+  /**
+   * With `².F` held, the pointer on the drawing: what the primary button would fill, over the drawing, in the ink of
+   * the brush at half its opacity. None when nothing would be filled (no closed stroke around the pointer, or a
+   * transparent brush, which empties).
+   */
+  get fillPreview(): FillPreview | null {
+    if (!this.filling || !this.pointerInside || this._ink.opacity === 0) return null;
+    const target = this.fillTargetAt(this.last);
+    if (target === null || target.gap > FILL_CLOSING_PIXELS) return null;
+    return { commands: target.commands, ink: { color: this._ink.color, opacity: this._ink.opacity / 2 } };
+  }
+
+  /** `F` was pressed while the drawing key was held, and no stroke was open: the primary button fills, the wheel chooses the tool. */
+  get isFilling(): boolean {
+    return this.filling;
+  }
+
+  /** The fill tool that `².F` + the primary button applies. */
+  get fillTool(): FillTool {
+    return this._fillTool;
+  }
+
+  /** What the last `².F` + primary button did, once: `null` afterwards, or if it was not pressed. */
+  takeFillReport(): FillReport | null {
+    const report = this.fillReport;
+    this.fillReport = null;
+    return report;
+  }
+
+  /**
+   * The stroke whose line, closed from its last point to its first, surrounds `p` on the screen (even-odd), inside
+   * groups too: the smallest on the screen, and of those as small, the topmost. With where it is, its inside on the
+   * screen, and how far apart its ends are.
+   */
+  private fillTargetAt(p: ScreenPoint): { readonly root: Item; readonly at: StrokeAt; readonly commands: readonly PathCommand[]; readonly gap: number } | null {
+    let best: { root: Item; at: StrokeAt; commands: readonly PathCommand[]; area: number; sections: readonly PlacedSection[] } | null = null;
+    for (const root of this.finished) {
+      const placed = placedSections(root);
+      for (const at of strokesIn(root)) {
+        const sections = placed.slice(at.start, at.end);
+        const commands = fillOutline(sections, this._camera, this._viewport);
+        if (!insideFill(commands, p)) continue;
+        const area = areaOf(commands);
+        if (best === null || area <= best.area) best = { root, at, commands, area, sections };
+      }
+    }
+    return best === null ? null : { root: best.root, at: best.at, commands: best.commands, gap: endGap(best.sections, this._camera) };
+  }
+
+  /**
+   * Fills the closed stroke around `p` with the ink of the brush, as one action, replacing the fill it had; a
+   * transparent brush empties it. A stroke inside a group is filled without breaking the group. The strokes of the
+   * hold drawn so far first become their object, as for any other action in the middle of a hold.
+   */
+  private fillAt(p: ScreenPoint): FillReport {
+    const found = this.fillTargetAt(p);
+    if (found === null) return { kind: "nothing" };
+    if (found.gap > FILL_CLOSING_PIXELS) return { kind: "notClosed", gap: found.gap };
+    this.interruptHold();
+    const target = this.fillTargetAt(p) as NonNullable<ReturnType<Editor["fillTargetAt"]>>; // the same stroke, perhaps in a new group
+    const fill = this._ink.opacity === 0 ? undefined : this._ink;
+    const report: FillReport = fill === undefined ? { kind: "emptied" } : { kind: "filled", ink: fill };
+    const before = strokeAt(target.root, target.at.path).fill;
+    if (before === fill || (before !== undefined && fill !== undefined && sameInk(before, fill))) return report;
+    const root = changedAt(target.root, target.at.path, (stroke) => withFill(stroke, fill));
+    const selected = this._selection.has(target.root) ? [...this._selection].map((item) => (item === target.root ? root : item)) : null;
+    const part = this._part;
+    this.commit(this.finished.map((item) => (item === target.root ? root : item)));
+    if (part !== null && part.root === target.root) this.selectPart(root, part.path, true);
+    else if (selected !== null) this.select(selected, true);
+    return report;
   }
 
   /**
@@ -1024,6 +1178,10 @@ export class Editor {
         }
         // the drawing key must be held before the press to draw: without it, the button selects
         this.pressAt(p, modifiers);
+        return;
+      }
+      if (this.filling) {
+        this.fillReport = this.fillAt(p);
         return;
       }
       this.recorder = new StrokeRecorder();
@@ -1795,6 +1953,7 @@ export class Editor {
    */
   setDrawKeyHeld(held: boolean): void {
     this.drawKeyHeld = held;
+    if (!held) this.filling = false;
     if (held) {
       this.hold ??= { count: 0 };
     } else if (!this.isDrawing) {
@@ -1830,6 +1989,14 @@ export class Editor {
    * the view zooms by exactly 2 a notch: a notch in and a notch out come back to exactly the same view.
    */
   wheel(p: ScreenPoint, deltaY: number, modifiers: Modifiers = {}, time = performance.now()): void {
+    if (this.filling) {
+      // the fill tools, one after the other: the view does not zoom
+      if (deltaY !== 0) {
+        const index = FILL_TOOLS.indexOf(this._fillTool) + (deltaY > 0 ? 1 : -1);
+        this._fillTool = FILL_TOOLS[(index + FILL_TOOLS.length) % FILL_TOOLS.length] as FillTool;
+      }
+      return;
+    }
     const inkKey = INK_KEYS.find((key) => this.inkKeysHeld.has(key));
     if (inkKey !== undefined) {
       if (deltaY !== 0) this.inkWheel(inkKey, deltaY > 0 ? 1 : -1);
@@ -1980,9 +2147,13 @@ export class Editor {
     this.turnView(shortestAngle(uprightAngle(this._camera.mirror) - this._camera.angle));
   }
 
-  /** The mirror key (`F`) was pressed or released: while it is held, the stroke being drawn is paused. */
+  /**
+   * The mirror key (`F`) was pressed or released: while it is held, the stroke being drawn is paused. Pressed while
+   * the drawing key is held and no stroke is open (`².F`), it is the fill until either key is released.
+   */
   setMirrorKeyHeld(held: boolean): void {
     this.mirrorKeyHeld = held;
+    this.filling = held && this.drawKeyHeld && !this.isDrawing;
   }
 
   /** Mirrors the view around the middle of the screen: from left to right or from top to bottom, as seen. */

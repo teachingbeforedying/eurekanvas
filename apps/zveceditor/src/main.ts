@@ -2,7 +2,7 @@ import { type Drawing, type ScreenPoint, type Viewport, drawingFromJSON, drawing
 import { colorName, describeInk } from "./ink";
 import { FabricRenderer } from "@eurekanvas/renderer-fabric";
 import { buttonChanges, describePen, drawingFileName, nextPen, parseStoredBrushWidth, parseStoredInk, parseStoredPen, parseStoredTint, stepPen } from "./controls";
-import { Editor, type InkKey, type Modifiers, type Pen, type SelectionReport } from "./editor";
+import { Editor, type FillReport, type InkKey, type Modifiers, type Pen, type SelectionReport } from "./editor";
 import { keepUnreadable, loadAutosave, saveAutosave } from "./storage";
 
 const canvas = document.getElementById("canvas") as HTMLCanvasElement | null;
@@ -338,6 +338,7 @@ function updateHud(): void {
     `move: drag an object, or the arrows (Shift: 10 pixels; nothing selected: the view)    Escape while dragging: everything back    the wheel while holding carries it in depth (Shift: by powers of 2)`,
     `change the scale of the selection: hold S and turn the wheel, or S + left button, away from its middle or towards it (Shift: by 2)`,
     `hold R, S or F with a selection: marks show what they do    F + left button on a double arrow: mirror the selection along it`,
+    `fill: hold ², then F (the preview shows what would be filled), left button: the closed stroke around the pointer takes the ink of the brush (transparent: no fill)    the wheel: the fill tool`,
     `rectangle: drag from empty space, or Shift + drag from anywhere (it adds); left to right takes what is inside, right to left what it touches`,
     `select all: Ctrl+A    what touches the screen: Space + Ctrl+A    delete: Delete    group: Shift+G    ungroup: Shift+B`,
     `zoom: wheel (also while drawing; Shift: by exactly 2; M: at once or animated)    move the view: right or middle button, or Space + left button`,
@@ -387,6 +388,11 @@ canvas.addEventListener("pointerdown", (event) => {
   syncButtons(event.buttons, position(event), event.timeStamp, { shift: event.shiftKey, alt: event.altKey, ctrl: event.ctrlKey || event.metaKey });
   const mirrored = editor.takeMirror(); // F + left button on a double arrow
   if (mirrored !== null) showMessage(mirroredMessage(mirrored));
+  const filled = editor.takeFillReport(); // ² + F + left button
+  if (filled !== null) {
+    showMessage(fillMessage(filled));
+    changed();
+  }
   if (event.altKey && editor.selection.size > 0 && editor.depth.levels > 1) showMessage(`level ${editor.depth.level} of ${editor.depth.levels}`);
   invalidate();
 });
@@ -436,6 +442,7 @@ canvas.addEventListener(
     const { ink, generalInk, background } = editor;
     if (inkKeyHeld()) inkKeyUsed = true; // the wheel turned: releasing C is not a tap
     editor.wheel(position(event), delta * unit, { shift: event.shiftKey });
+    if (editor.isFilling) showMessage(`fill: ${editor.fillTool}`);
     if (editor.brushWidth !== width) brushChanged();
     if (editor.ink !== ink) brushInkChanged();
     if (editor.generalInk !== generalInk) generalInkChanged();
@@ -465,6 +472,20 @@ function inkKeyHeld(): boolean {
 }
 
 /** The objects changed: save them and draw them again. */
+/** What a fill says. */
+function fillMessage(report: FillReport): string {
+  switch (report.kind) {
+    case "filled":
+      return `filled: ${describeInk(report.ink)} (Ctrl+Z empties it)`;
+    case "emptied":
+      return "fill removed (a transparent brush empties)";
+    case "notClosed":
+      return `not closed: its ends are ${Math.round(report.gap)} px apart`;
+    case "nothing":
+      return "no stroke around the pointer to fill";
+  }
+}
+
 /** What a mirror of the selection says. */
 function mirroredMessage(direction: "leftRight" | "topBottom"): string {
   return direction === "leftRight" ? "mirrored from left to right" : "mirrored from top to bottom";
@@ -558,9 +579,10 @@ window.addEventListener("keydown", (event) => {
     if (!event.repeat) {
       fDown = true;
       editor.setMirrorKeyHeld(true);
-      invalidate(); // its marks appear around the selection
+      if (editor.isFilling) showMessage(`fill: ${editor.fillTool}   (left button: fill the closed stroke around the pointer)`);
+      invalidate(); // its marks appear around the selection, or the preview of the fill
     }
-  } else if (fDown && (event.key.toLowerCase() === "h" || event.key.toLowerCase() === "v")) {
+  } else if (fDown && !editor.isFilling && (event.key.toLowerCase() === "h" || event.key.toLowerCase() === "v")) {
     // a mirror as seen on the screen, H from left to right, V from top to bottom: of the selection; of the view with
     // Shift, or without a selection
     if (!event.repeat) {

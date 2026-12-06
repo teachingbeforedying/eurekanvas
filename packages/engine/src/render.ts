@@ -58,6 +58,8 @@ export interface Scene {
   readonly swatch?: { readonly center: ScreenPoint; readonly ink: Ink } | null;
   /** The colour of the page, `#rrggbb`; `DEFAULT_BACKGROUND` without one. */
   readonly background?: string;
+  /** What a fill would fill, if it is shown: an inside on the screen (even-odd), drawn over the drawing in this ink. */
+  readonly fillPreview?: { readonly commands: readonly PathCommand[]; readonly ink: Ink } | null;
 }
 
 export interface Renderer {

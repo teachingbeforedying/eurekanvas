@@ -575,6 +575,14 @@ export class FabricRenderer implements Renderer {
       }
     }
     fillsUpTo(Infinity); // those whose stroke is not on the screen: from inside a large filled shape
+    if (scene.fillPreview && !invisible(scene.fillPreview.ink)) {
+      // over the drawing: what a fill would fill
+      const { commands, ink } = scene.fillPreview;
+      const path = this.pathOf(commands);
+      path.set({ fill: ink.color, opacity: ink.opacity, fillRule: "evenodd" });
+      place(path, ON_THE_SCREEN);
+      next.push(path);
+    }
     this.drawn = drawable.length;
     if (ringed.length > 0) next.splice(ringAt, 0, this.ringLayer.ring(ringed, this.selectionColor));
 
