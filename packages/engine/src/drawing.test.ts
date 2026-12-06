@@ -74,7 +74,7 @@ describe("drawing JSON form", () => {
     const stroke = small();
     expect(drawingToJSON({ items: [stroke, { items: [stroke] }], view: createCamera() })).toEqual({
       format: "eurekanvas/drawing",
-      version: 3,
+      version: 4,
       view: { center: { x: "0/2^0", y: "0/2^0" }, zLevel: 0, factor: 1, angle: 0, mirror: false },
       items: [strokeToJSON(stroke), { group: [strokeToJSON(stroke)] }],
     });
@@ -275,7 +275,7 @@ describe("drawing JSON form", () => {
   it("rejects anything that does not match the format", () => {
     const rejected: Record<string, (json: ReturnType<typeof valid>) => void> = {
       "wrong format": (j) => void (j.format = "eurekanvas/stroke"),
-      "unknown version": (j) => void (j.version = 4),
+      "unknown version": (j) => void (j.version = 5),
       "no view": (j) => void delete (j as { view?: unknown }).view,
       "center that is not text": (j) => void (j.view.center.x = 3),
       "center that is not a dyadic": (j) => void (j.view.center.y = "abc"),

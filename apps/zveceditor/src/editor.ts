@@ -2,6 +2,7 @@ import {
   type Camera,
   DEFAULT_BACKGROUND,
   DEFAULT_INK,
+  type Area,
   type Drawing,
   type Group,
   type Ink,
@@ -35,6 +36,7 @@ import {
   inkOf,
   insertedIn,
   insideFill,
+  isArea,
   mixInks,
   sameInk,
   isBackground,
@@ -70,6 +72,7 @@ import {
   turned,
   turnedAround,
   uprightAngle,
+  withAreaFill,
   withFill,
   withInk,
   withPointInks,
@@ -123,16 +126,16 @@ function strokesIn(item: Item, path: readonly number[] = [], start = 0): StrokeA
 }
 
 /** The object with the stroke at the end of `path` (the object itself when it is empty) replaced by `change(stroke)`. */
-function changedAt(item: Item, path: readonly number[], change: (stroke: PlacedStroke) => PlacedStroke): Item {
+function changedAt(item: Item, path: readonly number[], change: (leaf: Item) => Item): Item {
   const [index, ...rest] = path;
-  if (index === undefined) return change(item as PlacedStroke);
+  if (index === undefined) return change(item);
   const group = item as Group;
   return { ...group, items: group.items.map((child, i) => (i === index ? changedAt(child, rest, change) : child)) };
 }
 
-/** The stroke at the end of `path` in an object. */
-function strokeAt(item: Item, path: readonly number[]): PlacedStroke {
-  return path.reduce<Item>((each, index) => (each as Group).items[index] as Item, item) as PlacedStroke;
+/** The stroke or the area at the end of `path` in an object. */
+function leafAt(item: Item, path: readonly number[]): Item {
+  return path.reduce<Item>((each, index) => (each as Group).items[index] as Item, item);
 }
 
 /** The area inside a polygon of path commands (its lines only), in square pixels. */
@@ -220,9 +223,16 @@ function isTint(tints: StrokeTints): tints is Tint {
  * from the tints kept in `memory` for a stroke changed before (or else those of its colours). The tints of the
  * strokes made are kept in `memory` in turn: a stroke made white and then darker again finds its colour back.
  */
-function reinked(item: Item, step: InkStep, memory: WeakMap<PlacedStroke, StrokeTints>): Item {
+function reinked(item: Item, step: InkStep, memory: WeakMap<object, StrokeTints>): Item {
   if (isGroup(item)) return { ...item, items: item.items.map((member) => reinked(member, step, memory)) };
   const known = memory.get(item);
+  if (isArea(item)) {
+    // an area has one ink, its fill
+    const [ink, tint] = step(item.fill, known !== undefined && isTint(known) ? known : tintOf(item.fill.color));
+    const changed = withAreaFill(item, ink);
+    memory.set(changed, tint);
+    return changed;
+  }
   if (item.inks === undefined && (known === undefined || isTint(known))) {
     const [ink, tint] = step(inkOf(item), known ?? tintOf(inkOf(item).color));
     const changed = inked(item, ink);
@@ -513,7 +523,7 @@ export class Editor {
   private _inkTint: Tint = tintOf(DEFAULT_INK.color);
   private _generalTint: Tint = tintOf(DEFAULT_INK.color);
   private pageTint: Tint = tintOf(DEFAULT_BACKGROUND);
-  private readonly strokeTints = new WeakMap<PlacedStroke, StrokeTints>();
+  private readonly strokeTints = new WeakMap<object, StrokeTints>();
   /** `B` was held when the first key of the ink was pressed: the keys of the ink are about the page. */
   private pageFirst = false;
   /** The secondary button was pressed with `C` held: releasing it paints the object under the pointer. */
@@ -720,7 +730,9 @@ export class Editor {
         if (best === null || area <= best.area) best = { root, at, commands, area, sections };
       }
     }
-    return best === null ? null : { root: best.root, at: best.at, commands: best.commands, gap: endGap(best.sections, this._camera) };
+    if (best === null) return null;
+    const gap = isArea(leafAt(best.root, best.at.path)) ? 0 : endGap(best.sections, this._camera); // an area is always closed
+    return { root: best.root, at: best.at, commands: best.commands, gap };
   }
 
   /**
@@ -736,9 +748,12 @@ export class Editor {
     const target = this.fillTargetAt(p) as NonNullable<ReturnType<Editor["fillTargetAt"]>>; // the same stroke, perhaps in a new group
     const fill = this._ink.opacity === 0 ? undefined : this._ink;
     const report: FillReport = fill === undefined ? { kind: "emptied" } : { kind: "filled", ink: fill };
-    const before = strokeAt(target.root, target.at.path).fill;
-    if (before === fill || (before !== undefined && fill !== undefined && sameInk(before, fill))) return report;
-    const root = changedAt(target.root, target.at.path, (stroke) => withFill(stroke, fill));
+    const leaf = leafAt(target.root, target.at.path);
+    const before = (leaf as PlacedStroke | Area).fill;
+    // an area keeps its fill, even transparent: it is all there is of it
+    const after = isArea(leaf) ? this._ink : fill;
+    if (before === after || (before !== undefined && after !== undefined && sameInk(before, after))) return report;
+    const root = changedAt(target.root, target.at.path, (each) => (isArea(each) ? withAreaFill(each, this._ink) : withFill(each as PlacedStroke, fill)));
     const selected = this._selection.has(target.root) ? [...this._selection].map((item) => (item === target.root ? root : item)) : null;
     const part = this._part;
     this.commit(this.finished.map((item) => (item === target.root ? root : item)));

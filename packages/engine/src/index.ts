@@ -60,6 +60,10 @@ export {
   withInk,
   withPointInks,
   withTransform,
+  type Area,
+  type AreaPoint,
+  isArea,
+  withAreaFill,
 } from "./drawing";
 export {
   type Transform,

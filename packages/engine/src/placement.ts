@@ -11,7 +11,7 @@
  */
 
 import { type Camera, type Point, type ScreenPoint, type Turn, type Viewport, turnOf, turned, worldToScreen } from "./camera";
-import { DEFAULT_INK, type Ink, type Item, isGroup } from "./drawing";
+import { type Area, DEFAULT_INK, type Ink, type Item, isArea, isGroup } from "./drawing";
 import { add, equals, fromNumber, mul, neg, shift, sub, toNumber } from "./dyadic";
 import type { Section } from "./stroke";
 import { type Transform, applyTransform, composeTransforms } from "./transform";
@@ -35,6 +35,26 @@ export interface PlacedSection {
   readonly owner: object;
   /** The ink of the inside of its stroke, if the stroke is filled (see `PlacedStroke`). */
   readonly fill?: Ink;
+  /**
+   * A contour of an area, not a part of a stroke: its points have no thickness, it has no line to draw or to take,
+   * only the inside of its area (`fill`), with the other contours of the same owner.
+   */
+  readonly area?: true;
+}
+
+/** The ink of the line of an area's contour: none. */
+export const NO_LINE: Ink = { color: "transparent", opacity: 0 };
+
+/**
+ * The contours of an area as sections, from its anchor at its level: each closed by its first point again, without
+ * thickness. They do not start at their anchor, unlike the sections of a stroke.
+ */
+export function areaSections(area: Area): Section[] {
+  return area.contours.map((contour) => ({
+    anchor: area.anchor,
+    zLevel: area.zLevel,
+    points: [...contour, contour[0] as { x: number; y: number }].map(({ x, y }) => ({ x, y, width: 0 })),
+  }));
 }
 
 // A section is immutable, so its place without a transform can be remembered for as long as it lives, with its ink.
@@ -45,16 +65,28 @@ const alone = new WeakMap<Section, PlacedSection>();
  * it changes along the stroke) and what stands for that stroke (by default, the section itself). Always the same
  * object for the same section, inks and owner.
  */
-export function placedAlone(section: Section, ink: Ink = DEFAULT_INK, owner: object = section, inks?: readonly Ink[], fill?: Ink): PlacedSection {
+export function placedAlone(section: Section, ink: Ink = DEFAULT_INK, owner: object = section, inks?: readonly Ink[], fill?: Ink, area = false): PlacedSection {
   const known = alone.get(section);
   if (known !== undefined && known.ink === ink && known.owner === owner && known.inks === inks && known.fill === fill) return known;
-  const placed = { section, anchor: section.anchor, zLevel: section.zLevel, factor: 1, angle: 0, mirror: false, ink, owner, ...(inks && { inks }), ...(fill && { fill }) };
+  const placed: PlacedSection = {
+    section,
+    anchor: section.anchor,
+    zLevel: section.zLevel,
+    factor: 1,
+    angle: 0,
+    mirror: false,
+    ink,
+    owner,
+    ...(inks && { inks }),
+    ...(fill && { fill }),
+    ...(area && { area: true as const }),
+  };
   alone.set(section, placed);
   return placed;
 }
 
 /** A section placed by a transform, with the inks of its stroke and what stands for that stroke (see `placedAlone`). */
-export function placeSection(section: Section, t: Transform, ink: Ink = DEFAULT_INK, owner: object = section, inks?: readonly Ink[], fill?: Ink): PlacedSection {
+export function placeSection(section: Section, t: Transform, ink: Ink = DEFAULT_INK, owner: object = section, inks?: readonly Ink[], fill?: Ink, area = false): PlacedSection {
   return {
     section,
     anchor: applyTransform(t, section.anchor),
@@ -66,6 +98,7 @@ export function placeSection(section: Section, t: Transform, ink: Ink = DEFAULT_
     owner,
     ...(inks && { inks }),
     ...(fill && { fill }),
+    ...(area && { area: true as const }),
   };
 }
 
@@ -167,6 +200,10 @@ function collect(item: Item, outer: Transform | null, into: PlacedSection[]): vo
   const t = own === undefined ? outer : outer === null ? own : composeTransforms(outer, own);
   if (isGroup(item)) {
     for (const member of item.items) collect(member, t, into);
+  } else if (isArea(item)) {
+    for (const section of areaSections(item)) {
+      into.push(t === null ? placedAlone(section, NO_LINE, item, undefined, item.fill, true) : placeSection(section, t, NO_LINE, item, undefined, item.fill, true));
+    }
   } else {
     const ink = item.ink ?? DEFAULT_INK;
     item.sections.forEach((section, s) => {

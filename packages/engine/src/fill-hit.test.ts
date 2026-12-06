@@ -127,6 +127,13 @@ describe("the inside of a filled stroke, as ink", () => {
     expect(itemsInRectangle(u, rectangle(fromNumber(40), fromNumber(40), fromNumber(60), fromNumber(60)), "touching")).toEqual([]);
   });
 
+  it("is not touched when its ends meet at a point on the line of a side of the rectangle, away from it", () => {
+    // a closed triangle, the lower left half of a square: the rectangle is on the line y = 0, through its ends, far from its ink
+    const triangle = [withFill(stroke([[0, 0], [100, 100], [0, 100], [0, 0]]), yellow)];
+    expect(itemsInRectangle(triangle, rectangle(fromNumber(60), fromNumber(0), fromNumber(80), fromNumber(10)), "touching")).toEqual([]);
+    expect(itemsInRectangle(triangle, rectangle(fromNumber(60), fromNumber(0), fromNumber(80), fromNumber(70)), "touching")).toEqual([0]);
+  });
+
   it("is not touched by the screen when it covers it: a background in that view", () => {
     const filled = [withFill(square(), yellow)];
     const camera = deep(pt(50, 50), 30);

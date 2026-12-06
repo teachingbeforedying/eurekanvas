@@ -4,7 +4,7 @@ import { STROKE_FORMAT, type Stroke, type StrokeJSON, strokeFromJSON, strokeToJS
 import { type Transform, createTransform } from "./transform";
 
 export const DRAWING_FORMAT = "eurekanvas/drawing";
-export const DRAWING_FORMAT_VERSION = 3;
+export const DRAWING_FORMAT_VERSION = 4;
 
 /** Objects handled as one: a group has at least one object, and groups can be nested. */
 export interface Group {
@@ -106,11 +106,42 @@ export function mixInks(a: Ink, b: Ink, t: number): Ink {
   return { color: `#${hex}`, opacity: fromOpacity + (toOpacity - fromOpacity) * t };
 }
 
-/** An object of a drawing: a stroke, or a group of objects. */
-export type Item = PlacedStroke | Group;
+/** A point of the contour of an area: an offset from its anchor, in its local units. */
+export interface AreaPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+/**
+ * An area: a zone filled with one ink, without a line (what the bucket makes). Its contours are closed polygons, each
+ * closed from its last point to its first; a point is inside when a ray from it crosses them an odd number of times
+ * (even-odd), so a contour inside another makes a hole. Like a section, its points are small floats from an exact
+ * anchor, in local units of `2^-zLevel` world units; its transform places it.
+ */
+export interface Area {
+  readonly anchor: Point;
+  /** Integer. */
+  readonly zLevel: number;
+  /** At least one contour, each of at least 3 points, finite. */
+  readonly contours: readonly (readonly AreaPoint[])[];
+  readonly fill: Ink;
+  readonly transform?: Transform;
+}
+
+/** An object of a drawing: a stroke, an area, or a group of objects. */
+export type Item = PlacedStroke | Area | Group;
 
 export function isGroup(item: Item): item is Group {
   return "items" in item;
+}
+
+export function isArea(item: Item): item is Area {
+  return "contours" in item;
+}
+
+/** The same area with another ink. */
+export function withAreaFill(area: Area, fill: Ink): Area {
+  return { ...area, fill };
 }
 
 /** The same object with another transform; `undefined` leaves it where it was drawn. */
@@ -118,9 +149,9 @@ export function withTransform<T extends Item>(item: T, transform: Transform | un
   return { ...item, transform };
 }
 
-/** The strokes of an object, in drawing order. */
+/** The strokes of an object, in drawing order (an area has none). */
 export function itemStrokes(item: Item): Stroke[] {
-  return isGroup(item) ? item.items.flatMap(itemStrokes) : [item];
+  return isGroup(item) ? item.items.flatMap(itemStrokes) : isArea(item) ? [] : [item];
 }
 
 /** A whole drawing: its objects, in drawing order, the view it was saved with, and the colour of its page. */
@@ -145,8 +176,8 @@ export interface TransformJSON {
 export type InkChangeJSON = readonly [number, number, string, number];
 
 /**
- * The plain-data form of an object: a stroke document with its ink (and where it changes along the stroke), or a
- * group, either with an optional transform.
+ * The plain-data form of an object: a stroke document with its ink (and where it changes along the stroke), an area,
+ * or a group, any of them with an optional transform.
  */
 export type ItemJSON = (
   | (StrokeJSON & {
@@ -155,6 +186,15 @@ export type ItemJSON = (
       readonly inks?: readonly InkChangeJSON[];
       readonly fill?: { readonly color: string; readonly opacity: number };
     })
+  | {
+      readonly area: {
+        readonly anchor: { readonly x: string; readonly y: string };
+        readonly zLevel: number;
+        /** Each point is `[x, y]`. */
+        readonly contours: readonly (readonly (readonly [number, number])[])[];
+      };
+      readonly fill: { readonly color: string; readonly opacity: number };
+    }
   | { readonly group: readonly ItemJSON[] }
 ) & {
   readonly transform?: TransformJSON;
@@ -186,6 +226,15 @@ function itemToJSON(item: Item): ItemJSON {
   let json: ItemJSON;
   if (isGroup(item)) {
     json = { group: item.items.map(itemToJSON) };
+  } else if (isArea(item)) {
+    json = {
+      area: {
+        anchor: pointToJSON(item.anchor),
+        zLevel: item.zLevel,
+        contours: item.contours.map((contour) => contour.map((p): readonly [number, number] => [p.x, p.y])),
+      },
+      fill: { color: item.fill.color, opacity: item.fill.opacity },
+    };
   } else {
     const ink = item.ink;
     json = ink === undefined ? strokeToJSON(item) : { ...strokeToJSON(item), color: ink.color, opacity: ink.opacity };
@@ -289,6 +338,27 @@ function readInks(stroke: Stroke, raw: unknown, name: string): PlacedStroke {
   return withPointInks(withInk(stroke, ink), inks);
 }
 
+/** An area: `{ "area": { "anchor", "zLevel", "contours" }, "fill" }`. */
+function readArea(raw: Record<string, unknown>, name: string): Area {
+  const area = raw["area"];
+  if (!isRecord(area)) fail(`the area of ${name} must be an object`);
+  const anchor = readPoint(area["anchor"], `the anchor of ${name}`);
+  const zLevel = area["zLevel"];
+  if (typeof zLevel !== "number" || !Number.isInteger(zLevel)) fail(`${name} needs an integer zLevel`);
+  const contours = area["contours"];
+  if (!Array.isArray(contours) || contours.length === 0) fail(`${name} needs at least one contour`);
+  const read = (contours as unknown[]).map((contour, c) => {
+    if (!Array.isArray(contour) || contour.length < 3) fail(`contour ${c} of ${name} needs at least 3 points`);
+    return (contour as unknown[]).map((point, p) => {
+      if (!Array.isArray(point) || point.length !== 2 || !point.every((value) => typeof value === "number" && Number.isFinite(value))) {
+        fail(`point ${p} of contour ${c} of ${name} must be [x, y], finite numbers`);
+      }
+      return { x: point[0] as number, y: point[1] as number };
+    });
+  });
+  return { anchor, zLevel, contours: read, fill: readFill(raw["fill"], name) };
+}
+
 function readPoint(raw: unknown, name: string): Point {
   if (!isRecord(raw) || typeof raw["x"] !== "string" || typeof raw["y"] !== "string") fail(`${name} needs text coordinates x and y`);
   return { x: dyadicFromString(raw["x"]), y: dyadicFromString(raw["y"]) };
@@ -306,10 +376,15 @@ function readTransform(raw: unknown, name: string): Transform {
   return createTransform({ origin, position, zLevel, factor, angle, mirror }); // brings the factor into [1, 2), the angle into [0, 360)
 }
 
-/** A stroke document has a `format`; a group has a `group` and no `format`. Either may have a `transform`. */
+/**
+ * A stroke document has a `format`; an area has an `area`, a group has a `group`, and neither has a `format`. Any may
+ * have a `transform`.
+ */
 function readItem(raw: unknown, name: string): Item {
   let item: Item;
-  if (!isRecord(raw) || raw["format"] === STROKE_FORMAT || !("group" in raw)) {
+  if (isRecord(raw) && raw["format"] !== STROKE_FORMAT && "area" in raw) {
+    item = readArea(raw, name);
+  } else if (!isRecord(raw) || raw["format"] === STROKE_FORMAT || !("group" in raw)) {
     item = readStroke(raw, name);
   } else {
     const members = raw["group"];
@@ -320,15 +395,15 @@ function readItem(raw: unknown, name: string): Item {
 }
 
 /**
- * Reads the plain-data form (for instance the result of `JSON.parse`), in version 3, 2 (without transforms) or
- * 1, whose strokes become objects of their own. Strict: anything that does not match the format throws a
+ * Reads the plain-data form (for instance the result of `JSON.parse`), in version 4, 3 (without areas), 2 (without
+ * transforms) or 1, whose strokes become objects of their own. Strict: anything that does not match the format throws a
  * `SyntaxError`. Unknown extra fields are ignored.
  */
 export function drawingFromJSON(json: unknown): Drawing {
   if (!isRecord(json)) fail("expected an object");
   if (json["format"] !== DRAWING_FORMAT) fail(`format must be "${DRAWING_FORMAT}"`);
   const version = json["version"];
-  if (version !== 1 && version !== 2 && version !== 3) fail(`unsupported version ${String(version)}`);
+  if (version !== 1 && version !== 2 && version !== 3 && version !== 4) fail(`unsupported version ${String(version)}`);
 
   const view = json["view"];
   if (!isRecord(view)) fail("view must be an object");

@@ -23,7 +23,7 @@ import {
 } from "./camera";
 import { type Ink, type Item, mixInks, withTransform } from "./drawing";
 import { type Dyadic, add, compare, fromNumber, mul, neg, shift, sub, toNumber } from "./dyadic";
-import { coversScreen, fillOutline, insideFill, selectDrawableFills, strokePoints, strokeRuns } from "./fill";
+import { coversScreen, fillOutline, insideFill, insidePolygons, selectDrawableFills, strokeRuns } from "./fill";
 import type { PathCommand } from "./outline";
 import { type PlacedSection, type SectionProjection, backgroundWidth, localPointOf, placedSections, sectionExtent } from "./placement";
 import { DEFAULT_MAX_REACH_PIXELS, type DrawableSection, type SelectionOptions, drawableProjection, selectDrawableSections } from "./render";
@@ -519,31 +519,46 @@ function cornersOfBounds(bounds: WorldBounds): Point[] {
 /** Whether a segment crosses a side of an exact rectangle (`bounds`, in the same coordinates), exactly. */
 function segmentCrossesBounds(a: Point, b: Point, bounds: WorldBounds): boolean {
   const corners = cornersOfBounds(bounds);
-  return corners.some((c, i) => {
-    const d = corners[(i + 1) % 4] as Point;
-    return crossOf(a, b, c) * crossOf(a, b, d) <= 0 && crossOf(c, d, a) * crossOf(c, d, b) <= 0;
-  });
+  return corners.some((c, i) => segmentsMeet(a, b, c, corners[(i + 1) % 4] as Point));
+}
+
+/** Whether `r`, on the line through `p` and `q`, is between them. */
+function between(p: Point, q: Point, r: Point): boolean {
+  const within = (u: Dyadic, v: Dyadic, w: Dyadic): boolean => compare(u, w) * compare(w, v) >= 0; // u ≤ w ≤ v, or v ≤ w ≤ u
+  return within(p.x, q.x, r.x) && within(p.y, q.y, r.y);
+}
+
+/** Whether the segments `a → b` and `c → d` have a point in common, exactly: also when one of them is a single point. */
+function segmentsMeet(a: Point, b: Point, c: Point, d: Point): boolean {
+  const [o1, o2, o3, o4] = [crossOf(a, b, c), crossOf(a, b, d), crossOf(c, d, a), crossOf(c, d, b)];
+  if (o1 * o2 < 0 && o3 * o4 < 0) return true;
+  return (o1 === 0 && between(a, b, c)) || (o2 === 0 && between(a, b, d)) || (o3 === 0 && between(c, d, a)) || (o4 === 0 && between(c, d, b));
 }
 
 /**
- * Whether a rectangle touches the fill of a stroke whose line does not touch it. Every edge of the fill is under ink
- * but the segment that closes the stroke, whose ends are under ink too: so the rectangle touches the fill when it
- * crosses that segment, or else when it is all inside the fill, which one of its corners tells (even-odd). Exact.
+ * Whether a rectangle touches the fill of a stroke whose line does not touch it, or of an area whose contours do not.
+ * Every edge of the fill of a stroke is under ink but the segment that closes the stroke, whose ends are under ink
+ * too; the contours of an area are its edges. So the rectangle touches the fill when it crosses that segment, or
+ * else when it is all inside the fill, which one of its corners tells (even-odd). Exact.
  */
 function rectangleTouchesFill(run: readonly PlacedSection[], rectangle: OrientedRectangle, turn: Turn): boolean {
   if (run.every((placed) => placeOf(placed, rectangle, turn) === "outside")) return false; // out of the box of its ink: quicker
-  const polygon = strokePoints(run).map(({ placed, point }) => viewCoordinates(placedPoint(placed, point), rectangle.origin, turn));
-  const [first, last] = [polygon[0], polygon[polygon.length - 1]];
-  if (first === undefined || last === undefined) return false;
-  if (segmentCrossesBounds(last, first, rectangle.bounds)) return true;
+  const polygons = insidePolygons(run).map((points) => points.map(({ placed, point }) => viewCoordinates(placedPoint(placed, point), rectangle.origin, turn)));
+  const stroke = polygons[0];
+  if (stroke === undefined) return false;
+  const [first, last] = [stroke[0], stroke[stroke.length - 1]];
+  // the segment that closes a stroke (for an area, its first contour closes on itself: a single point, on its edge)
+  if (first !== undefined && last !== undefined && segmentCrossesBounds(last, first, rectangle.bounds)) return true;
   const corner = cornersOfBounds(rectangle.bounds)[0] as Point;
   let inside = false;
-  polygon.forEach((a, i) => {
-    const b = polygon[(i + 1) % polygon.length] as Point;
-    const [aAbove, bAbove] = [compare(a.y, corner.y) > 0, compare(b.y, corner.y) > 0];
-    // the ray from the corner towards +x crosses a → b: the corner is on the left of it, going up, or on the right, going down
-    if (aAbove !== bAbove && (crossOf(a, b, corner) > 0) === bAbove) inside = !inside;
-  });
+  for (const polygon of polygons) {
+    polygon.forEach((a, i) => {
+      const b = polygon[(i + 1) % polygon.length] as Point;
+      const [aAbove, bAbove] = [compare(a.y, corner.y) > 0, compare(b.y, corner.y) > 0];
+      // the ray from the corner towards +x crosses a → b: the corner is on the left of it, going up, or on the right, going down
+      if (aAbove !== bAbove && (crossOf(a, b, corner) > 0) === bAbove) inside = !inside;
+    });
+  }
   return inside;
 }
 

@@ -35,6 +35,29 @@ export function strokePoints(sections: readonly PlacedSection[]): { readonly pla
   return sections.flatMap((placed) => placed.section.points.map((point) => ({ placed, point })));
 }
 
+/**
+ * The polygons that make the inside of a stroke, or of an area: all the points of a stroke make one polygon; each
+ * contour of an area makes its own.
+ */
+export function insidePolygons(sections: readonly PlacedSection[]): { readonly placed: PlacedSection; readonly point: LocalPoint }[][] {
+  return sections[0]?.area ? sections.map((placed) => strokePoints([placed])) : [strokePoints(sections)];
+}
+
+/** The polygons of path commands: each one from an `M`, closed back to it. */
+function polygonsOf(commands: readonly PathCommand[]): ScreenPoint[][] {
+  const polygons: ScreenPoint[][] = [];
+  for (const c of commands) {
+    if (c.type === "M") polygons.push([{ x: c.x, y: c.y }]);
+    else if (c.type === "L") polygons[polygons.length - 1]?.push({ x: c.x, y: c.y });
+  }
+  return polygons;
+}
+
+/** Each edge of these polygons, each one closed. */
+function edgesOf(polygons: readonly (readonly ScreenPoint[])[]): [ScreenPoint, ScreenPoint][] {
+  return polygons.flatMap((polygon) => polygon.map((a, i): [ScreenPoint, ScreenPoint] => [a, polygon[(i + 1) % polygon.length] as ScreenPoint]));
+}
+
 /** The part of a polygon inside the half-plane `keep(point) >= 0`, its crossings given by `cross`. */
 function clipped<P>(polygon: readonly P[], keep: (p: P) => number, cross: (a: P, b: P) => P): P[] {
   const kept: P[] = [];
@@ -95,39 +118,40 @@ function closePolygon(
 
 /**
  * The inside of a stroke on the screen, from the placed sections of that stroke, in order: one polygon of path
- * commands (`M`, `L`, `Z`), to fill by the even-odd rule. Empty when it does not reach the screen.
+ * commands (`M`, `L`, `Z`), to fill by the even-odd rule; or the inside of an area, from the placed contours of that
+ * area, one polygon each. Empty when it does not reach the screen.
  */
 export function fillOutline(sections: readonly PlacedSection[], camera: Camera, viewport: Viewport, maxReachPixels = DEFAULT_MAX_REACH_PIXELS): PathCommand[] {
-  const points = strokePoints(sections);
   const middle = { x: viewport.width / 2, y: viewport.height / 2 };
   const [halfWidth, halfHeight] = [middle.x + SCREEN_MARGIN, middle.y + SCREEN_MARGIN];
-  let polygon = closePolygon(points, camera, viewport, maxReachPixels);
-  if (polygon === null) {
-    // too far for floats, somewhere: every point placed exactly, the polygon cut to the screen, then in floats
-    const mappings = new Map(sections.map((placed) => [placed, exactMapping(placed, camera)]));
-    const exact = points.map(({ placed, point }) => (mappings.get(placed) as ReturnType<typeof exactMapping>).point(point));
-    polygon = clippedExact(exact, halfWidth, halfHeight).map((p) => ({ x: toNumber(p.x) + middle.x, y: toNumber(p.y) + middle.y }));
-  } else {
-    // nothing of it on the screen
-    const xs = polygon.map((p) => p.x);
-    const ys = polygon.map((p) => p.y);
-    if (Math.max(...xs) < -SCREEN_MARGIN || Math.min(...xs) > viewport.width + SCREEN_MARGIN) return [];
-    if (Math.max(...ys) < -SCREEN_MARGIN || Math.min(...ys) > viewport.height + SCREEN_MARGIN) return [];
+  const commands: PathCommand[] = [];
+  for (const points of insidePolygons(sections)) {
+    let polygon = closePolygon(points, camera, viewport, maxReachPixels);
+    if (polygon === null) {
+      // too far for floats, somewhere: every point placed exactly, the polygon cut to the screen, then in floats
+      const mappings = new Map(sections.map((placed) => [placed, exactMapping(placed, camera)]));
+      const exact = points.map(({ placed, point }) => (mappings.get(placed) as ReturnType<typeof exactMapping>).point(point));
+      polygon = clippedExact(exact, halfWidth, halfHeight).map((p) => ({ x: toNumber(p.x) + middle.x, y: toNumber(p.y) + middle.y }));
+    } else {
+      // nothing of it on the screen
+      const xs = polygon.map((p) => p.x);
+      const ys = polygon.map((p) => p.y);
+      if (Math.max(...xs) < -SCREEN_MARGIN || Math.min(...xs) > viewport.width + SCREEN_MARGIN) continue;
+      if (Math.max(...ys) < -SCREEN_MARGIN || Math.min(...ys) > viewport.height + SCREEN_MARGIN) continue;
+    }
+    if (polygon.length < 3) continue;
+    polygon.forEach((p, i) => commands.push({ type: i === 0 ? "M" : "L", x: p.x, y: p.y }));
+    commands.push({ type: "Z" });
   }
-  if (polygon.length < 3) return [];
-  const commands: PathCommand[] = polygon.map((p, i) => ({ type: i === 0 ? "M" : "L", x: p.x, y: p.y }));
-  commands.push({ type: "Z" });
   return commands;
 }
 
-/** Whether `p` is inside a polygon of path commands, by the even-odd rule. */
+/** Whether `p` is inside the polygons of path commands, by the even-odd rule. */
 export function insideFill(commands: readonly PathCommand[], p: ScreenPoint): boolean {
-  const polygon = commands.flatMap((c) => (c.type === "M" || c.type === "L" ? [c] : []));
   let inside = false;
-  polygon.forEach((a, i) => {
-    const b = polygon[(i + 1) % polygon.length] as { x: number; y: number };
+  for (const [a, b] of edgesOf(polygonsOf(commands))) {
     if (a.y > p.y !== b.y > p.y && p.x < a.x + ((p.y - a.y) * (b.x - a.x)) / (b.y - a.y)) inside = !inside;
-  });
+  }
   return inside;
 }
 
@@ -152,12 +176,11 @@ function entersScreen(a: ScreenPoint, b: ScreenPoint, width: number, height: num
   return t0 < t1;
 }
 
-/** Whether the whole screen is inside a polygon of path commands: its middle is inside, and no edge comes into it. */
+/** Whether the whole screen is inside the polygons of path commands: its middle is inside, and no edge comes into it. */
 export function coversScreen(commands: readonly PathCommand[], viewport: Viewport): boolean {
   const { width, height } = viewport;
   if (!insideFill(commands, { x: width / 2, y: height / 2 })) return false;
-  const polygon = commands.flatMap((c) => (c.type === "M" || c.type === "L" ? [c] : []));
-  return !polygon.some((a, i) => entersScreen(a, polygon[(i + 1) % polygon.length] as ScreenPoint, width, height));
+  return !edgesOf(polygonsOf(commands)).some(([a, b]) => entersScreen(a, b, width, height));
 }
 
 /**

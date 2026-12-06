@@ -117,7 +117,7 @@ export function selectDrawableSections(
   const maxReachPixels = options.maxReachPixels ?? DEFAULT_MAX_REACH_PIXELS;
   const drawable: DrawableSection[] = [];
   for (const placed of sections) {
-    if (camera.zLevel - placed.zLevel > maxLevelGap) continue;
+    if (placed.area || camera.zLevel - placed.zLevel > maxLevelGap) continue; // the contour of an area has no line
     const extent = sectionExtent(placed.section);
     const background = extent.maxWidth >= backgroundWidth(placed, camera, viewport);
     const reach = Math.max(Math.abs(extent.minX), Math.abs(extent.maxX), Math.abs(extent.minY), Math.abs(extent.maxY)) + extent.maxWidth / 2;
@@ -146,7 +146,7 @@ export function drawableProjection(
   const maxLevelGap = options.maxLevelGap ?? Infinity;
   const minPixels = options.minPixels ?? DEFAULT_MIN_PIXELS;
 
-  if (camera.zLevel - placed.zLevel > maxLevelGap) return null;
+  if (placed.area || camera.zLevel - placed.zLevel > maxLevelGap) return null;
   const projection = projectSection(placed, camera, viewport);
   if (projection === null) return null;
 
