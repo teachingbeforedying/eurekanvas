@@ -33,6 +33,8 @@ export interface PlacedSection {
   readonly inks?: readonly Ink[];
   /** What stands for its stroke: the sections of one stroke share it, so that a translucent stroke is drawn as one layer. */
   readonly owner: object;
+  /** The ink of the inside of its stroke, if the stroke is filled (see `PlacedStroke`). */
+  readonly fill?: Ink;
 }
 
 // A section is immutable, so its place without a transform can be remembered for as long as it lives, with its ink.
@@ -43,16 +45,16 @@ const alone = new WeakMap<Section, PlacedSection>();
  * it changes along the stroke) and what stands for that stroke (by default, the section itself). Always the same
  * object for the same section, inks and owner.
  */
-export function placedAlone(section: Section, ink: Ink = DEFAULT_INK, owner: object = section, inks?: readonly Ink[]): PlacedSection {
+export function placedAlone(section: Section, ink: Ink = DEFAULT_INK, owner: object = section, inks?: readonly Ink[], fill?: Ink): PlacedSection {
   const known = alone.get(section);
-  if (known !== undefined && known.ink === ink && known.owner === owner && known.inks === inks) return known;
-  const placed = { section, anchor: section.anchor, zLevel: section.zLevel, factor: 1, angle: 0, mirror: false, ink, owner, ...(inks && { inks }) };
+  if (known !== undefined && known.ink === ink && known.owner === owner && known.inks === inks && known.fill === fill) return known;
+  const placed = { section, anchor: section.anchor, zLevel: section.zLevel, factor: 1, angle: 0, mirror: false, ink, owner, ...(inks && { inks }), ...(fill && { fill }) };
   alone.set(section, placed);
   return placed;
 }
 
 /** A section placed by a transform, with the inks of its stroke and what stands for that stroke (see `placedAlone`). */
-export function placeSection(section: Section, t: Transform, ink: Ink = DEFAULT_INK, owner: object = section, inks?: readonly Ink[]): PlacedSection {
+export function placeSection(section: Section, t: Transform, ink: Ink = DEFAULT_INK, owner: object = section, inks?: readonly Ink[], fill?: Ink): PlacedSection {
   return {
     section,
     anchor: applyTransform(t, section.anchor),
@@ -63,6 +65,7 @@ export function placeSection(section: Section, t: Transform, ink: Ink = DEFAULT_
     ink,
     owner,
     ...(inks && { inks }),
+    ...(fill && { fill }),
   };
 }
 
@@ -168,7 +171,7 @@ function collect(item: Item, outer: Transform | null, into: PlacedSection[]): vo
     const ink = item.ink ?? DEFAULT_INK;
     item.sections.forEach((section, s) => {
       const inks = item.inks?.[s];
-      into.push(t === null ? placedAlone(section, ink, item, inks) : placeSection(section, t, ink, item, inks));
+      into.push(t === null ? placedAlone(section, ink, item, inks, item.fill) : placeSection(section, t, ink, item, inks, item.fill));
     });
   }
 }

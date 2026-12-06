@@ -18,7 +18,7 @@ import { type PlacedSection, localPointOf, sectionExtent, sectionScale } from ".
 import type { LocalPoint } from "./stroke";
 
 /** A point of the screen, in exact pixels from its middle. */
-interface Exact {
+export interface Exact {
   readonly x: Dyadic;
   readonly y: Dyadic;
 }
@@ -31,7 +31,7 @@ interface HalfPlane {
 }
 
 /** How far beyond the screen the ink is drawn, in pixels. */
-const SCREEN_MARGIN = 2;
+export const SCREEN_MARGIN = 2;
 
 /** From this radius, in pixels, an arc is straight on any screen, to within a few hundredths of a pixel. */
 const FLAT_RADIUS = 1e7;
@@ -62,7 +62,7 @@ function scaledBy(k: Dyadic, v: Exact): Exact {
 }
 
 /** Where the local points of a section are on the screen, exactly, in pixels from the middle; and how large a thickness is there. */
-function exactMapping(placed: PlacedSection, camera: Camera) {
+export function exactMapping(placed: PlacedSection, camera: Camera) {
   const viewTurn = turnOf(camera.angle);
   const ownTurn = turnOf(placed.angle);
   const seen = (v: Exact): Exact => turnedBy(viewTurn, mirroredIf(camera.mirror, v));

@@ -2,6 +2,7 @@ import { Circle, Color, FabricObject, Path, Rect, StaticCanvas, util } from "fab
 import {
   DEFAULT_BACKGROUND,
   SELECTION_FRAME_PADDING,
+  type DrawableFill,
   type DrawableSection,
   type Ink,
   type LocalPoint,
@@ -20,6 +21,7 @@ import {
   mixInks,
   rectangleOnScreen,
   sameInk,
+  selectDrawableFills,
   selectDrawableSections,
   strokeOutline,
   turnOf,
@@ -519,12 +521,30 @@ export class FabricRenderer implements Renderer {
     const drawable = selectDrawableSections(scene.sections, scene.camera, scene.viewport, options);
     const selected = scene.selectedSections;
     const next: FabricObject[] = [];
+    // the insides of the filled strokes, each just before its stroke, under its line
+    const fills = selectDrawableFills(scene.sections, scene.camera, scene.viewport);
+    const firstOf = new Map<object, number>();
+    scene.sections.forEach((placed, index) => {
+      if (!firstOf.has(placed.owner)) firstOf.set(placed.owner, index);
+    });
+    let nextFill = 0;
+    const fillsUpTo = (index: number): void => {
+      for (; nextFill < fills.length && (fills[nextFill] as DrawableFill).first <= index; nextFill++) {
+        const { ink, commands } = fills[nextFill] as DrawableFill;
+        if (invisible(ink)) continue;
+        const path = this.pathOf(commands);
+        path.set({ fill: ink.color, opacity: ink.opacity, fillRule: "evenodd" });
+        place(path, ON_THE_SCREEN);
+        next.push(path);
+      }
+    };
     const ringed: Path[] = [];
     let ringAt = -1;
     let layers = 0;
     // the drawable sections of a stroke follow each other
     for (let i = 0; i < drawable.length; ) {
       const { owner, ink } = (drawable[i] as DrawableSection).placed;
+      fillsUpTo(firstOf.get(owner) ?? Infinity);
       const run: Path[] = [];
       for (; i < drawable.length && (drawable[i] as DrawableSection).placed.owner === owner; i++) {
         const { placed, projection, outline } = drawable[i] as DrawableSection;
@@ -554,6 +574,7 @@ export class FabricRenderer implements Renderer {
         next.push((this.layers[layers++] ??= new Layer(this.scratch, this.second)).translucent(run, ink.opacity));
       }
     }
+    fillsUpTo(Infinity); // those whose stroke is not on the screen: from inside a large filled shape
     this.drawn = drawable.length;
     if (ringed.length > 0) next.splice(ringAt, 0, this.ringLayer.ring(ringed, this.selectionColor));
 
@@ -591,7 +612,7 @@ export class FabricRenderer implements Renderer {
       next.push(this.swatch);
     }
 
-    if (drawable.some((each) => each.background)) next.push(this.backgroundFrameFor(scene.viewport));
+    if (drawable.some((each) => each.background) || fills.some((each) => each.background)) next.push(this.backgroundFrameFor(scene.viewport));
 
     if (this.shown.length > 0) this.canvas.remove(...this.shown);
     if (next.length > 0) this.canvas.add(...next);

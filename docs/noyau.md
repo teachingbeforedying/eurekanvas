@@ -1000,3 +1000,33 @@ Deux gênes de l'exploration, choisies par Sébastien (le remplissage attendra).
 - **Défaut trouvé par un test** : un cran donné après un déplacement de la vue pendant une glissade perdait le reste du cran précédent (×1,36 au lieu de ×1,44). Il repart maintenant de la vue du moment avec ce reste.
 
 **Vérifié** : 583 tests ; une trentaine de mutations sur le pivot et le zoom, toutes tuées (six survivaient au premier passage : des trous dans les tests, bouchés, qui ont aussi montré le défaut du cran après déplacement et un défilement latéral qui touchait à la vue) ; dans le navigateur, la croix déplacée en (450, 500), un quart de tour de `R.lmb` autour d'elle met le trait exactement où le calcul le prévoit, `M` dit le mode et le garde, aucune erreur. **Pas vu** : la glissade elle-même, image par image (le panneau Browser était caché, la page ne dessinait pas) ; à essayer à la main.
+
+## Le remplissage : décisions (2026-12-06)
+
+Sébastien : remplir pose des questions neuves (changer la couleur d'objets existants, ou créer des objets de la couleur du remplissage, qui peuvent s'étendre sur un nombre quelconque de niveaux de zoom). Plutôt que de tout mélanger, **des outils de remplissage différents**, pour lever les ambiguïtés une à une (« par une ontogenèse »).
+
+**Les quatre outils** : recolorer un objet (une mutation) ; remplir l'intérieur d'un trait (une propriété du trait, à ses niveaux) ; le seau dans une zone bordée de traits (un nouvel objet, qui peut traverser des niveaux) ; remplir la vue (un fond posé à une profondeur et à un endroit). **On commence par remplir un trait** ; les autres s'ajouteront.
+
+**Le geste** : **`².F`**, en mode dessin, puisque le remplissage prend l'encre du pinceau (`F` comme *fill* en mode dessin, comme *flip* hors mode dessin ; l'ordre des touches départage : `².lmb.F` met toujours le trait en pause). `².F.scroll` choisit l'outil (une touche et la molette, l'esprit « plus de menus »), `².F.lmb` l'applique. Dans la liste, seulement les outils qui marchent.
+
+**Remplir un trait** :
+- **seulement les traits fermés** : ses deux bouts se touchent à l'écran, au moment du remplissage, à 8 px près ; sinon rien, et un message dit l'écart (« not closed: its ends are 23 px apart ») ;
+- le trait rempli est **celui qui entoure le clic** (le plus petit, le plus haut s'il y en a plusieurs embrassés) ; `².F` tenu montre en aperçu, à moitié transparent, ce qui serait rempli ;
+- l'encre est **celle du pinceau**, son opacité comprise ; un nouveau `².F.lmb` la remplace, un pinceau transparent retire le remplissage ;
+- un trait qui se croise : la **règle pair-impair** (une spirale fermée donne des anneaux alternés) ;
+- le remplissage se dessine **sous la ligne** ; il est **exact à toute profondeur**, comme la ligne ;
+- l'intérieur **compte comme de l'encre partout** : un clic dedans prend l'objet, le rectangle et `Ctrl+A` le prennent, la pipette y lit la couleur, et un remplissage qui couvre l'écran est un fond.
+
+**Le seau, plus tard** : ses bords sont **ce qu'on voit, avec une tolérance** (les fentes de moins de N pixels sont fermées, comme la tolérance des logiciels de peinture).
+
+**Le dégradé de remplissage, plus tard** : les quatre formes l'intéressent : linéaire ou radial (classique) ; **en profondeur** (la couleur change avec le niveau de zoom à l'intérieur du remplissage, propre à eurekanvas) ; le long du trait (le remplissage reprend le dégradé de la ligne qui le borde) ; selon la distance au bord.
+
+**Pour plus tard aussi**, son idée : la couleur de la page comme un rectangle conteneur au `zIndex` le plus profond, avec le chantier du `zIndex`.
+
+## Le remplissage, étape 1 : le moteur (2026-12-06)
+
+- **Modèle et format** : `PlacedStroke.fill` (une encre), `withFill` ; dans le format, une clé `fill: { color, opacity }` sur un trait, lue strictement, ignorée par un lecteur plus ancien (la version reste 3). Les sections placées portent le `fill` de leur trait.
+- **`fill.ts`** : `fillOutline` donne l'intérieur d'un trait à l'écran : ses points, toutes les sections dans l'ordre, refermés du dernier au premier, en un polygone à remplir par la règle pair-impair. De près, chaque point est placé en flottants par la projection de sa section ; dès qu'un point n'est pas un petit nombre (une section si profonde que son échelle vaut 0 en flottants, un trait placé très loin, une section qui s'étend au-delà de ~4 millions de pixels), tous sont placés exactement, le polygone est coupé au bord de l'écran en nombres exacts (chaque croisement calculé à partir des deux bouts exacts), puis passé en flottants. `insideFill` (pair-impair), `coversScreen` (le milieu de l'écran dedans, aucun bord n'y entre : un fond), `selectDrawableFills` (un intérieur par trait rempli, avec la place de sa première section), `endGap` (l'écart entre les bouts à l'écran, d'un bord d'encre à l'autre, calculé exactement).
+- **Rendu** : chaque intérieur se dessine juste avant la première section de son trait, donc sous sa ligne, d'une seule couche, à son opacité ; ceux dont le trait n'est pas à l'écran (vus de l'intérieur) aussi. Un intérieur qui couvre l'écran fait apparaître la bande des fonds.
+
+**Vérifié** : 594 tests (11 nouveaux pour le remplissage : le format, les sections placées, un carré, un arc refermé, un 8 et un anneau, un trait sur deux niveaux, hors de l'écran, une vue tournée ou retournée, le bord exact à 20, 60, 300 et 1 000 niveaux, l'écran couvert, une queue plongée de 1 100 niveaux, un trait placé à 2^1100, l'écart des bouts). **Contrôle par mutation** : 37 modifications ; au premier passage, 17 survivaient : des trous dans les tests, bouchés, qui ont aussi montré un vrai défaut (une section d'échelle nulle en flottants vidait tout le remplissage : le calcul passe maintenant au chemin exact), et du code inutile retiré (un choix préalable du chemin exact, un contrôle en double) ; restent 6 modifications sans effet visible (un point pile sur un bord de coupe, la marge de coupe, le sens du rayon du test pair-impair, des cas limites d'une arête sur le bord de l'écran, une mémoire déjà assurée par le propriétaire du trait). **Navigateur** : un trait fermé, rempli à 70 % (son `fill` ajouté au texte copié, puis collé), sous sa ligne noire ; vu de l'intérieur à 40 niveaux, tout l'écran de sa couleur et la bande des fonds ; aucune erreur. Le bord du remplissage, sous la ligne, ne se voit pas à part en profondeur : son exactitude est vérifiée par les tests.

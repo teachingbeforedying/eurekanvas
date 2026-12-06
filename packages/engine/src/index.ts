@@ -56,6 +56,7 @@ export {
   itemStrokes,
   mixInks,
   sameInk,
+  withFill,
   withInk,
   withPointInks,
   withTransform,
@@ -88,6 +89,7 @@ export {
 } from "./placement";
 export { type Part, insertedIn, partOf, pathAt, replacedPart } from "./part";
 export { type FarPiece, farAxis, farOutline, farPieces } from "./far";
+export { type DrawableFill, coversScreen, endGap, fillOutline, insideFill, selectDrawableFills } from "./fill";
 export { type OutlinePoint, type PathCommand, strokeOutline } from "./outline";
 export {
   type DrawableSection,

@@ -45,9 +45,15 @@ export function isOpacity(value: unknown): value is number {
 /**
  * A stroke as an object of a drawing: it keeps the coordinates it was drawn with, its transform places it, and its
  * ink says how it is drawn (`DEFAULT_INK` without one). When the ink changes along the stroke, `inks` gives the ink of
- * each point of each section, and `ink` is the one of its first point.
+ * each point of each section, and `ink` is the one of its first point. `fill`, when there is one, is the ink of its
+ * inside: its line closed by a segment from its last point to its first, inside by the even-odd rule.
  */
-export type PlacedStroke = Stroke & { readonly transform?: Transform; readonly ink?: Ink; readonly inks?: readonly (readonly Ink[])[] };
+export type PlacedStroke = Stroke & {
+  readonly transform?: Transform;
+  readonly ink?: Ink;
+  readonly inks?: readonly (readonly Ink[])[];
+  readonly fill?: Ink;
+};
 
 /** The ink of a stroke; of its first point when the ink changes along it. */
 export function inkOf(stroke: PlacedStroke): Ink {
@@ -56,6 +62,12 @@ export function inkOf(stroke: PlacedStroke): Ink {
 
 export function sameInk(a: Ink, b: Ink): boolean {
   return a.color === b.color && a.opacity === b.opacity;
+}
+
+/** The same stroke with its inside filled with `fill`; without a fill when it is `undefined`. */
+export function withFill(stroke: PlacedStroke, fill: Ink | undefined): PlacedStroke {
+  const { fill: _, ...unfilled } = stroke;
+  return fill === undefined ? unfilled : { ...unfilled, fill };
 }
 
 /** The same stroke with one ink all along. */
@@ -137,7 +149,12 @@ export type InkChangeJSON = readonly [number, number, string, number];
  * group, either with an optional transform.
  */
 export type ItemJSON = (
-  | (StrokeJSON & { readonly color?: string; readonly opacity?: number; readonly inks?: readonly InkChangeJSON[] })
+  | (StrokeJSON & {
+      readonly color?: string;
+      readonly opacity?: number;
+      readonly inks?: readonly InkChangeJSON[];
+      readonly fill?: { readonly color: string; readonly opacity: number };
+    })
   | { readonly group: readonly ItemJSON[] }
 ) & {
   readonly transform?: TransformJSON;
@@ -183,6 +200,7 @@ function itemToJSON(item: Item): ItemJSON {
       );
       json = { ...json, inks: changes };
     }
+    if (item.fill !== undefined) json = { ...json, fill: { color: item.fill.color, opacity: item.fill.opacity } };
   }
   const t = item.transform;
   if (t === undefined) return json;
@@ -216,6 +234,21 @@ function readStroke(raw: unknown, name: string): PlacedStroke {
   } catch (error) {
     return fail(`${name}: ${error instanceof Error ? error.message : String(error)}`);
   }
+  const fill = isRecord(raw) && raw["fill"] !== undefined ? readFill(raw["fill"], name) : undefined;
+  return withFill(readInks(stroke, raw, name), fill);
+}
+
+/** The ink of the inside of a stroke: `{ "color": "#rrggbb" or "transparent", "opacity": 0 to 1 }`. */
+function readFill(raw: unknown, name: string): Ink {
+  if (!isRecord(raw)) fail(`the fill of ${name} must be an object`);
+  const { color, opacity } = raw;
+  if (!isInkColor(color)) fail(`the fill of ${name} needs a color "#rrggbb" or "transparent"`);
+  if (!isOpacity(opacity)) fail(`the fill of ${name} needs an opacity from 0 to 1`);
+  return { color: color.toLowerCase(), opacity };
+}
+
+/** The ink of a stroke read from its plain-data form, and where it changes along it. */
+function readInks(stroke: Stroke, raw: unknown, name: string): PlacedStroke {
   if (!isRecord(raw) || (raw["color"] === undefined && raw["opacity"] === undefined && raw["inks"] === undefined)) return stroke;
   const color = raw["color"] ?? DEFAULT_INK.color;
   const opacity = raw["opacity"] ?? DEFAULT_INK.opacity;
