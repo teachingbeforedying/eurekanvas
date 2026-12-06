@@ -136,15 +136,12 @@ describe("scaling the selection with S and the primary button", () => {
     editor.pointerUp();
   });
 
-  it("counts from where the pointer leaves the middle, when it was pressed there, and changes nothing too close to it", () => {
+  it("changes nothing with the pointer too close to the center", () => {
     const editor = selectedLine();
     const item = only(editor);
     editor.setCraneKeyHeld(true);
-    editor.pointerDown({ x: 202, y: 100 }, "primary");
-    editor.pointerMove({ x: 205, y: 100 });
-    editor.pointerMove({ x: 210, y: 100 }); // 10 pixels: from here
-    expect(only(editor)).toBe(item);
-    editor.pointerMove({ x: 230, y: 100 });
+    editor.pointerDown({ x: 220, y: 100 }, "primary"); // 20 pixels from the center
+    editor.pointerMove({ x: 260, y: 100 });
     expect(only(editor).transform).toMatchObject({ zLevel: 1, factor: 1.5 }); // ×3
     editor.pointerMove({ x: 203, y: 100 }); // too close: as it was
     expect(only(editor).transform).toMatchObject({ zLevel: 1, factor: 1.5 });
@@ -351,5 +348,142 @@ describe("Shift and the primary button with a part of a group selected", () => {
     editor.pointerUp();
     expect(editor.selectedPart).toBeNull();
     expect(editor.selection.size).toBe(1);
+  });
+});
+
+describe("the pivot", () => {
+  /** The scale key held, the cross of the middle (200, 100) moved to `to`. */
+  function movePivot(editor: Editor, to: ScreenPoint, time = 0): void {
+    editor.setCraneKeyHeld(true);
+    editor.pointerDown({ x: 203, y: 102 }, "primary", time); // on the cross
+    editor.pointerMove({ x: (203 + to.x) / 2, y: (102 + to.y) / 2 });
+    editor.pointerMove(to);
+    editor.pointerUp();
+  }
+
+  it("is the cross, moved with the primary button while a key of the gestures is held, as no action", () => {
+    const editor = selectedLine();
+    const before = editor.items;
+    movePivot(editor, { x: 100, y: 300 });
+    expect(editor.items).toBe(before); // nothing moved, nothing to undo
+    expect(editor.scene.handles?.center).toEqual({ x: 100, y: 300 });
+    editor.setCraneKeyHeld(false);
+    editor.setTurnKeyHeld(true);
+    expect(editor.scene.handles?.center).toEqual({ x: 100, y: 300 }); // the same cross for R
+    editor.setTurnKeyHeld(false);
+    editor.setMirrorKeyHeld(true);
+    expect(editor.scene.handles?.center).toEqual({ x: 100, y: 300 }); // and for F
+  });
+
+  it("follows the pointer while it is moved, and stays where it was with Escape", () => {
+    const editor = selectedLine();
+    editor.setCraneKeyHeld(true);
+    editor.pointerDown({ x: 200, y: 100 }, "primary");
+    editor.pointerMove({ x: 150, y: 150 });
+    expect(editor.scene.handles?.center).toEqual({ x: 150, y: 150 });
+    editor.cancel();
+    expect(editor.scene.handles?.center.x).toBeCloseTo(200, 6);
+    editor.pointerUp();
+    expect(editor.scene.handles?.center.x).toBeCloseTo(200, 6);
+    expect(editor.selection.size).toBe(1); // Escape only dropped the cross
+  });
+
+  it("is what R.lmb turns around, S.lmb scales around, and R.H, S.scroll and the mirrors of F too", () => {
+    const pivot = { x: 100, y: 300 };
+    const centerOf = (editor: Editor) => editor.scene.selectionFrame && rectangleOnScreen(editor.camera, viewport, editor.scene.selectionFrame).center;
+    // a quarter turn around (100, 300): the middle (200, 100) goes to (300, 400)
+    const quarter = selectedLine();
+    movePivot(quarter, pivot);
+    quarter.setCraneKeyHeld(false);
+    quarter.setTurnKeyHeld(true);
+    quarter.pointerDown({ x: 300, y: 300 }, "primary");
+    quarter.pointerMove({ x: 100, y: 500 });
+    quarter.pointerUp();
+    expect(centerOf(quarter)?.x).toBeCloseTo(300, 6);
+    expect(centerOf(quarter)?.y).toBeCloseTo(400, 6);
+    // the same with R.H
+    const keys = selectedLine();
+    movePivot(keys, pivot);
+    keys.turnSelection(90);
+    expect(centerOf(keys)?.x).toBeCloseTo(300, 6);
+    expect(centerOf(keys)?.y).toBeCloseTo(400, 6);
+    // twice as large around (100, 300): the middle goes to (300, -100)
+    const scaled = selectedLine();
+    movePivot(scaled, pivot);
+    scaled.pointerDown({ x: 100, y: 400 }, "primary");
+    scaled.pointerMove({ x: 100, y: 500 });
+    scaled.pointerUp();
+    expect(centerOf(scaled)?.x).toBeCloseTo(300, 6);
+    expect(centerOf(scaled)?.y).toBeCloseTo(-100, 6);
+    const wheel = selectedLine();
+    movePivot(wheel, pivot);
+    wheel.wheel({ x: 0, y: 0 }, -100, { shift: true });
+    expect(centerOf(wheel)?.y).toBeCloseTo(-100, 6);
+    // mirrored from top to bottom through (100, 300): the middle goes to (200, 500)
+    for (const how of ["keys", "arrow"] as const) {
+      const mirrored = selectedLine();
+      movePivot(mirrored, pivot);
+      mirrored.setCraneKeyHeld(false);
+      if (how === "keys") mirrored.mirrorSelection("topBottom");
+      else {
+        mirrored.setMirrorKeyHeld(true);
+        const below = mirrored.scene.handles?.at[1] as ScreenPoint;
+        mirrored.pointerDown(below, "primary");
+        mirrored.pointerUp();
+      }
+      expect(centerOf(mirrored)?.x).toBeCloseTo(200, 6);
+      expect(centerOf(mirrored)?.y).toBeCloseTo(500, 6);
+    }
+  });
+
+  it("stays at its place in the drawing while the same selection turns or moves, and goes with another selection", () => {
+    const editor = selectedLine();
+    movePivot(editor, { x: 100, y: 300 });
+    editor.turnSelection(90);
+    editor.moveSelection(30, 0);
+    expect(editor.scene.handles?.center).toEqual({ x: 100, y: 300 });
+    editor.setCraneKeyHeld(false);
+    editor.cancel(); // deselects
+    editor.selectAll();
+    editor.setCraneKeyHeld(true);
+    expect(editor.scene.handles?.center.x).not.toBeCloseTo(100, 0); // the middle of the frame again
+  });
+
+  it("goes back to the middle of the frame with a double click on it", () => {
+    const editor = selectedLine();
+    movePivot(editor, { x: 100, y: 300 }, 1000);
+    editor.pointerDown({ x: 100, y: 300 }, "primary", 1500); // more than 400 ms later: a first click
+    editor.pointerUp();
+    editor.pointerDown({ x: 100, y: 300 }, "primary", 1800); // the second one
+    editor.pointerUp();
+    expect(editor.scene.handles?.center.x).toBeCloseTo(200, 6);
+    expect(editor.scene.handles?.center.y).toBeCloseTo(100, 6);
+  });
+
+  it("keeps everything else from changing the objects while it is moved", () => {
+    const editor = selectedLine();
+    editor.setCraneKeyHeld(true);
+    editor.pointerDown({ x: 200, y: 100 }, "primary");
+    expect(editor.deleteSelection()).toBe(0);
+    editor.pointerUp();
+  });
+
+  it("stays when Escape puts back the selection being turned or carried", () => {
+    const editor = selectedLine();
+    movePivot(editor, { x: 100, y: 300 });
+    editor.setCraneKeyHeld(false);
+    editor.setTurnKeyHeld(true);
+    editor.pointerDown({ x: 300, y: 300 }, "primary");
+    editor.pointerMove({ x: 100, y: 500 });
+    editor.cancel();
+    editor.pointerUp();
+    expect(editor.scene.handles?.center).toEqual({ x: 100, y: 300 });
+    editor.setTurnKeyHeld(false);
+    editor.pointerDown({ x: 250, y: 100 }, "primary"); // on the stroke: it is carried
+    editor.pointerMove({ x: 250, y: 200 });
+    editor.cancel();
+    editor.pointerUp();
+    editor.setTurnKeyHeld(true);
+    expect(editor.scene.handles?.center).toEqual({ x: 100, y: 300 });
   });
 });

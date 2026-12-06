@@ -53,6 +53,14 @@ function brushChanged(): void {
   }
 }
 
+// How the wheel zooms, at once or animated, is remembered the same way.
+const ZOOM_MODE_STORAGE_KEY = "zveceditor.zoomMode";
+try {
+  if (localStorage.getItem(ZOOM_MODE_STORAGE_KEY) === "animated") editor.setZoomMode("animated");
+} catch {
+  // not remembered: at once
+}
+
 // The ink of the brush, and the general ink, are remembered the same way.
 const INK_STORAGE_KEY = "zveceditor.ink";
 const GENERAL_INK_STORAGE_KEY = "zveceditor.generalInk";
@@ -293,11 +301,15 @@ let frameRequested = false;
 function invalidate(): void {
   if (frameRequested) return;
   frameRequested = true;
-  requestAnimationFrame(() => {
+  requestAnimationFrame((now) => {
     frameRequested = false;
+    const glided = editor.isZoomAnimating;
+    const gliding = editor.tick(now); // the view gliding to the zoom of the notches, when it is animated
     renderer.render(editor.scene);
     updateCursor();
     if (!hud!.hidden) updateHud();
+    if (gliding) invalidate();
+    else if (glided) changed(); // the view where the glide ended, saved
   });
 }
 
@@ -328,7 +340,7 @@ function updateHud(): void {
     `hold R, S or F with a selection: marks show what they do    F + left button on a double arrow: mirror the selection along it`,
     `rectangle: drag from empty space, or Shift + drag from anywhere (it adds); left to right takes what is inside, right to left what it touches`,
     `select all: Ctrl+A    what touches the screen: Space + Ctrl+A    delete: Delete    group: Shift+G    ungroup: Shift+B`,
-    `zoom: wheel (also while drawing; Shift: by exactly 2)    move the view: right or middle button, or Space + left button`,
+    `zoom: wheel (also while drawing; Shift: by exactly 2; M: at once or animated)    move the view: right or middle button, or Space + left button`,
     `turn the view: with nothing selected, hold R and move the mouse around the middle (Shift: 15° steps)    R+Shift+H / R+Shift+G, or R+H / R+G with nothing selected: a quarter turn    R + release Space: straight`,
     `turn the selection: R + left button, around its middle (Shift: 15° steps)    R+H / R+G: a quarter turn    R + release Space: each object straight on the screen`,
     `mirror the selection: F+H (left and right)    F+V (top and bottom)    F + release Space: each object the right way and straight`,
@@ -618,6 +630,12 @@ window.addEventListener("keydown", (event) => {
   } else if (plain && event.key === "0") {
     editor.resetView();
     changed();
+    invalidate();
+  } else if (plain && event.key.toLowerCase() === "m") {
+    const mode = editor.zoomMode === "animated" ? "instant" : "animated";
+    editor.setZoomMode(mode);
+    remember(ZOOM_MODE_STORAGE_KEY, mode);
+    showMessage(mode === "animated" ? "zoom: animated   (M: at once)" : "zoom: at once   (M: animated)");
     invalidate();
   } else if (plain && event.key.toLowerCase() === "p") {
     choosePen(nextPen(editor.pen));

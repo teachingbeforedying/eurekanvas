@@ -224,6 +224,18 @@ export const TURN_HANDLE_OFFSET = 12;
 /** How far past the middles of the sides of the frame, in pixels, the double arrows of `F` are. */
 export const MIRROR_HANDLE_OFFSET = 20;
 
+/** How the wheel zooms the view: at once at each notch, as in the old version, or gliding there. */
+export type ZoomMode = "instant" | "animated";
+
+/** How long the view takes to glide to the zoom of the notches, in milliseconds, when the zoom is animated. */
+export const ZOOM_ANIMATION_MS = 150;
+
+/** How close to the cross of the pivot, in pixels, the primary button takes it, with the turning, scale or mirror key held. */
+export const PIVOT_REACH = 10;
+
+/** Two presses on the cross of the pivot within this time, in milliseconds, put it back at the center of the frame. */
+export const PIVOT_DOUBLE_CLICK_MS = 400;
+
 /** How close to a double arrow of `F`, in pixels, the primary button takes it. */
 export const MIRROR_HANDLE_REACH = 16;
 
@@ -471,20 +483,48 @@ export class Editor {
     done: number;
   } | null = null;
   /**
-   * The selection being scaled by the pointer, with the scale key and the primary button: around the exact center of
-   * its frame, from the objects as they were when the button was pressed. `from` is how far the pointer was from the
-   * center, in pixels, once it was far enough to count; `done` the scale the objects have now, as a zoom.
+   * The selection being scaled by the pointer, with the scale key and the primary button: around the pivot, or the
+   * exact center of its frame, from the objects as they were when the button was pressed. `from` is how far the
+   * pointer was from the center at the press, in pixels (a press closer than `PIVOT_REACH` takes the cross instead);
+   * `done` the scale the objects have now, as a zoom.
    */
   private scalingSelection: {
     readonly center: Point;
     readonly before: readonly Item[];
     readonly selected: readonly Item[];
     readonly part: Part | null;
-    from: number | null;
+    readonly from: number;
     done: { readonly zLevel: number; readonly factor: number };
   } | null = null;
   /** The part of the selected object that is selected instead of the whole of it, if any. */
   private _part: Part | null = null;
+  /**
+   * The point the gestures on the selection turn it around, scale it around or mirror it through, when the cross of
+   * the center was moved: exact, in the world; `null` for the center of the frame. It stays while the selection is
+   * the same one, however it is turned or moved, and goes when another one is made.
+   */
+  private pivot: Point | null = null;
+  /** The cross of the pivot being moved by the primary button: where it is on the screen now. */
+  private pivotDrag: { at: ScreenPoint } | null = null;
+  /** When the cross of the pivot was last pressed, to tell a double click. */
+  private pivotPressedAt = -Infinity;
+  private _zoomMode: ZoomMode = "instant";
+  /**
+   * The view gliding to the zoom of the notches, when the zoom is animated: `target` is where the notches would have
+   * put it at once; the view zooms around `anchor` (on the screen) by `ratio` in all, `applied` (from 0 to 1, as a
+   * power of `ratio`) being done. `last` is the camera it left, to tell whether something else moved the view since:
+   * then it still zooms as far, but does not jump to `target`.
+   */
+  private zoomAnimation: {
+    readonly target: Camera;
+    readonly anchor: ScreenPoint;
+    readonly ratio: number;
+    readonly start: number;
+    readonly shift: boolean;
+    applied: number;
+    last: Camera;
+    exact: boolean;
+  } | null = null;
   /** The mirror the primary button made on a double arrow of the mirror key, until it is told (see `takeMirror`). */
   private mirrored: "leftRight" | "topBottom" | null = null;
   /** How many levels the object under the last press with Alt has, itself included. */
@@ -563,13 +603,15 @@ export class Editor {
     if (kind === null || this.isDrawingMode) return null;
     const frame = this.shapeOfSelection().frame;
     if (frame === null) return null;
-    const { center, width, height, angle } = rectangleOnScreen(this._camera, this._viewport, frame);
-    if (!(Number.isFinite(center.x) && Number.isFinite(center.y) && Number.isFinite(width) && Number.isFinite(height))) return null;
+    const { center: middle, width, height, angle } = rectangleOnScreen(this._camera, this._viewport, frame);
+    // the cross: where it is being moved, or the pivot, or the middle of the frame
+    const center = this.pivotDrag?.at ?? (this.pivot === null ? middle : worldToScreen(this._camera, this._viewport, this.pivot));
+    if (![middle.x, middle.y, center.x, center.y, width, height].every(Number.isFinite)) return null;
     const turn = turnOf(angle);
     const [w, h] = [width / 2 + SELECTION_FRAME_PADDING, height / 2 + SELECTION_FRAME_PADDING];
     const place = ([x, y]: readonly [number, number]): ScreenPoint => {
       const v = turned(turn, x, y);
-      return { x: center.x + v.x, y: center.y + v.y };
+      return { x: middle.x + v.x, y: middle.y + v.y };
     };
     const corners = [[w, -h], [w, h], [-w, h], [-w, -h]] as const;
     const past = (x: number, y: number, by: number): [number, number] => [x * (1 + by / Math.hypot(x, y)), y * (1 + by / Math.hypot(x, y))];
@@ -770,7 +812,7 @@ export class Editor {
     const painted = reinked(target, () => [ink, tint], this.strokeTints);
     const selected = this._selection.has(target);
     this.commit(this.finished.map((item) => (item === target ? painted : item)));
-    if (selected) this.select([...this._selection, painted]);
+    if (selected) this.select([...this._selection, painted], true);
   }
 
   /**
@@ -918,7 +960,7 @@ export class Editor {
 
   /** A stroke, or a gesture on the selection, is under way: the objects must not change meanwhile. */
   private get isBusy(): boolean {
-    return this.isDrawing || this.grab !== null || this.turningSelection !== null || this.scalingSelection !== null;
+    return this.isDrawing || this.grab !== null || this.turningSelection !== null || this.scalingSelection !== null || this.pivotDrag !== null;
   }
 
   /** The view follows the pointer. */
@@ -951,6 +993,18 @@ export class Editor {
         return;
       }
       if (!this.drawKeyHeld) {
+        const handles = this.handles;
+        if (handles !== null && Math.hypot(p.x - handles.center.x, p.y - handles.center.y) <= PIVOT_REACH) {
+          // on the cross, with the turning, scale or mirror key held: it moves; pressed twice, it goes back to the middle
+          if (time - this.pivotPressedAt <= PIVOT_DOUBLE_CLICK_MS) {
+            this.pivot = null;
+            this.pivotPressedAt = -Infinity;
+          } else {
+            this.pivotDrag = { at: handles.center };
+            this.pivotPressedAt = time;
+          }
+          return;
+        }
         if (this.turning) {
           // the turning key is held: the button turns the selection, and does not select
           this.startTurningSelection();
@@ -993,7 +1047,9 @@ export class Editor {
     const dx = p.x - this.last.x;
     const dy = p.y - this.last.y;
     this.pointerInside = true;
-    if (this.turningSelection) {
+    if (this.pivotDrag) {
+      this.pivotDrag.at = p;
+    } else if (this.turningSelection) {
       this.turnSelectionByPointer(p, modifiers.shift === true);
     } else if (this.scalingSelection) {
       this.scaleSelectionByPointer(p, modifiers.shift === true);
@@ -1052,6 +1108,12 @@ export class Editor {
       if (this.hold) this.hold.count += 1;
       if (!this.drawKeyHeld) this.endHold(); // the key was released during the stroke
       this.endElastic();
+      return null;
+    }
+    const pivotDrag = this.pivotDrag;
+    if (pivotDrag) {
+      this.pivotDrag = null;
+      this.pivot = screenToWorld(this._camera, this._viewport, pivotDrag.at);
       return null;
     }
     const turning = this.turningSelection;
@@ -1247,15 +1309,20 @@ export class Editor {
    * any; otherwise deselects everything.
    */
   cancel(): void {
+    if (this.pivotDrag) {
+      this.pivotDrag = null; // the cross stays where it was
+      return;
+    }
     const grab = this.grab;
     if (grab) {
       this.grab = null;
       this.press = null;
       if (grab.active) {
         this.setItems(grab.before);
-        this.select(grab.selected);
+        this.select(grab.selected, true);
         this._part = grab.part;
         this._camera = grab.camera;
+        this.zoomAnimation = null; // the view as at the press: no glide goes on
       }
       return;
     }
@@ -1264,7 +1331,7 @@ export class Editor {
       this.turningSelection = null;
       this.scalingSelection = null;
       this.setItems(turning.before);
-      this.select(turning.selected);
+      this.select(turning.selected, true);
       this._part = turning.part;
       return;
     }
@@ -1499,12 +1566,20 @@ export class Editor {
     return mirror ? angle - degrees : degrees - angle;
   }
 
-  /** The exact center of the frame of the selection, after ending a hold of the drawing key; `null` when nothing can be changed. */
+  /**
+   * What the gestures on the selection turn it around, scale it around or mirror it through, after ending a hold of
+   * the drawing key: the pivot, or the exact center of its frame; `null` when nothing can be changed.
+   */
   private selectionCenter(): Point | null {
     if (this.isBusy) return null;
     this.interruptHold();
+    return this.pivotOrCenter();
+  }
+
+  /** The pivot, or the exact center of the frame of the selection; `null` without a selection. */
+  private pivotOrCenter(): Point | null {
     const frame = this.shapeOfSelection().frame;
-    return frame === null ? null : rectangleCenter(frame);
+    return frame === null ? null : (this.pivot ?? rectangleCenter(frame));
   }
 
   /** What the gestures on the selection act on: the part if there is one, placed in the world; otherwise the selected objects. */
@@ -1524,10 +1599,10 @@ export class Editor {
   ): { readonly items: readonly Item[]; readonly count: number; readonly reselect: () => void } {
     if (part !== null) {
       const root = replacedPart(part, change(part.placed)) as Item; // an object was given: something is left
-      return { items: items.map((item) => (item === part.root ? root : item)), count: 1, reselect: () => this.selectPart(root, part.path) };
+      return { items: items.map((item) => (item === part.root ? root : item)), count: 1, reselect: () => this.selectPart(root, part.path, true) };
     }
     const results = new Map(selected.map((item) => [item, change(item)]));
-    return { items: items.map((item) => results.get(item) ?? item), count: results.size, reselect: () => this.select(results.values()) };
+    return { items: items.map((item) => results.get(item) ?? item), count: results.size, reselect: () => this.select(results.values(), true) };
   }
 
   /** Replaces what the selection acts on by `change(object)`, as one action, and selects the results. */
@@ -1593,35 +1668,31 @@ export class Editor {
     if (!held && this.run?.kind === "crane") this.run = null;
   }
 
-  /** The primary button was pressed with the turning key: the pointer will turn the selection around the center of its frame. */
+  /** The primary button was pressed with the turning key: the pointer will turn the selection around the pivot, or the center of its frame. */
   private startTurningSelection(): void {
-    if (this._selection.size === 0) return;
-    const frame = this.shapeOfSelection().frame;
-    if (frame === null) return;
-    this.turningSelection = { center: rectangleCenter(frame), before: this.finished, selected: [...this._selection], part: this._part, swept: 0, done: 0 };
+    const center = this.pivotOrCenter();
+    if (center === null) return;
+    this.turningSelection = { center, before: this.finished, selected: [...this._selection], part: this._part, swept: 0, done: 0 };
   }
 
   /** The primary button was pressed at `p` with the scale key: the pointer will scale the selection around the center of its frame. */
   private startScalingSelection(p: ScreenPoint): void {
-    const frame = this.shapeOfSelection().frame;
-    if (frame === null) return;
-    const center = rectangleCenter(frame);
+    const center = this.pivotOrCenter();
+    if (center === null) return;
     const seen = worldToScreen(this._camera, this._viewport, center);
-    const from = Math.hypot(p.x - seen.x, p.y - seen.y);
     this.scalingSelection = {
       center,
       before: this.finished,
       selected: [...this._selection],
       part: this._part,
-      from: from < TURN_DEAD_ZONE_PIXELS ? null : from,
+      from: Math.hypot(p.x - seen.x, p.y - seen.y),
       done: { zLevel: 0, factor: 1 },
     };
   }
 
   /**
-   * The selection, scaled as far as the pointer has gone from the center of its frame since the press: twice as far,
-   * twice as large; with `powersOfTwo`, the closest power of 2. Too close to the center, the pointer changes nothing
-   * (and the distance counts from where it leaves that zone, if it started there).
+   * The selection, scaled as far as the pointer has gone from its center since the press: twice as far, twice as
+   * large; with `powersOfTwo`, the closest power of 2. Too close to the center, the pointer changes nothing.
    */
   private scaleSelectionByPointer(p: ScreenPoint, powersOfTwo: boolean): void {
     const scaling = this.scalingSelection;
@@ -1629,7 +1700,6 @@ export class Editor {
     const seen = worldToScreen(this._camera, this._viewport, scaling.center);
     const distance = Math.hypot(p.x - seen.x, p.y - seen.y);
     if (distance < TURN_DEAD_ZONE_PIXELS) return;
-    scaling.from ??= distance;
     const ratio = distance / scaling.from;
     const done = powersOfTwo ? { zLevel: Math.round(Math.log2(ratio)), factor: 1 } : normalizeZoom(0, ratio);
     if (done.zLevel === scaling.done.zLevel && done.factor === scaling.done.factor) return;
@@ -1663,8 +1733,8 @@ export class Editor {
    */
   private mirrorSelectionAlongFrame(direction: "leftRight" | "topBottom"): void {
     const frame = this.shapeOfSelection().frame;
-    if (frame === null) return;
-    const center = rectangleCenter(frame);
+    const center = this.pivotOrCenter();
+    if (frame === null || center === null) return;
     // the sides of the frame follow axes turned by `-angle` (see `OrientedRectangle`)
     const line = -frame.angle + (direction === "leftRight" ? 90 : 0);
     this.changeSelected((item) => withTransform(item, mirroredAcross(transformOf(item), center, line)));
@@ -1690,13 +1760,18 @@ export class Editor {
     reselect();
   }
 
-  private select(items: Iterable<Item>): void {
+  /**
+   * Selects `items`. Another selection puts the pivot back at the center of the frame; the same one, changed by a
+   * gesture or put back by Escape, keeps it (`samePivot`).
+   */
+  private select(items: Iterable<Item>, samePivot = false): void {
     this._selection = new Set(items);
     this._part = null;
+    if (!samePivot) this.pivot = null;
   }
 
-  private selectPart(root: Item, path: readonly number[]): void {
-    this.select([root]);
+  private selectPart(root: Item, path: readonly number[], samePivot = false): void {
+    this.select([root], samePivot);
     this._part = partOf(root, path);
   }
 
@@ -1754,7 +1829,7 @@ export class Editor {
    * whole power of 2 away from what it was at the press: the closest to the zoom made. With Shift and nothing held,
    * the view zooms by exactly 2 a notch: a notch in and a notch out come back to exactly the same view.
    */
-  wheel(p: ScreenPoint, deltaY: number, modifiers: Modifiers = {}): void {
+  wheel(p: ScreenPoint, deltaY: number, modifiers: Modifiers = {}, time = performance.now()): void {
     const inkKey = INK_KEYS.find((key) => this.inkKeysHeld.has(key));
     if (inkKey !== undefined) {
       if (deltaY !== 0) this.inkWheel(inkKey, deltaY > 0 ? 1 : -1);
@@ -1773,6 +1848,87 @@ export class Editor {
       return;
     }
     const ratio = modifiers.shift === true && this.grab === null && deltaY !== 0 ? (deltaY < 0 ? 2 : 0.5) : wheelZoomFactor(deltaY);
+    if (ratio === 1) return; // a sideways scroll: nothing to zoom
+    if (this._zoomMode === "animated") this.animateZoom(p, ratio, modifiers.shift === true, time);
+    else this.zoomView(p, ratio, modifiers.shift === true);
+  }
+
+  /** How the wheel zooms the view. */
+  get zoomMode(): ZoomMode {
+    return this._zoomMode;
+  }
+
+  /** Changes how the wheel zooms the view; a glide under way ends where it was going. */
+  setZoomMode(mode: ZoomMode): void {
+    this.finishZoom();
+    this._zoomMode = mode;
+  }
+
+  /** The view is gliding to the zoom of the notches: the page must draw again at the next frame. */
+  get isZoomAnimating(): boolean {
+    return this.zoomAnimation !== null;
+  }
+
+  /**
+   * A notch of the wheel, when the zoom is animated: the view will glide, from where it is now, to where the notches
+   * so far would have put it at once. Notches during a glide add up.
+   */
+  private animateZoom(p: ScreenPoint, ratio: number, shift: boolean, time: number): void {
+    const glide = this.zoomAnimation;
+    // where the glide under way was going; when something else moved the view since, the view as it is now with the
+    // rest of that glide's zoom
+    const from =
+      glide === null
+        ? this._camera
+        : glide.exact && glide.last === this._camera
+          ? glide.target
+          : zoomAt(this._camera, this._viewport, glide.anchor, glide.ratio ** (1 - glide.applied));
+    const target = zoomAt(from, this._viewport, p, ratio);
+    const total = 2 ** (log2Scale(target) - log2Scale(this._camera));
+    // the point of the screen that stays where it is, for the view to go from here to the target by one zoom
+    const middle = { x: this._viewport.width / 2, y: this._viewport.height / 2 };
+    const seen = worldToScreen(this._camera, this._viewport, target.center);
+    const anchor = { x: middle.x + (seen.x - middle.x) / (1 - 1 / total), y: middle.y + (seen.y - middle.y) / (1 - 1 / total) };
+    if (!(Number.isFinite(anchor.x) && Number.isFinite(anchor.y))) {
+      this.zoomAnimation = null;
+      this.zoomView(p, total, shift);
+      return;
+    }
+    this.zoomAnimation = { target, anchor, ratio: total, start: time, shift, applied: 0, last: this._camera, exact: true };
+  }
+
+  /**
+   * Moves a glide of the view on to `time`: eased, it ends after `ZOOM_ANIMATION_MS`, exactly where the notches would
+   * have put the view at once. Returns whether it goes on.
+   */
+  tick(time: number): boolean {
+    const glide = this.zoomAnimation;
+    if (glide === null) return false;
+    if (glide.last !== this._camera) glide.exact = false; // something else moved the view: no jump at the end
+    const t = Math.min(1, Math.max(0, (time - glide.start) / ZOOM_ANIMATION_MS));
+    const eased = 1 - (1 - t) ** 3;
+    const step = glide.ratio ** (eased - glide.applied);
+    glide.applied = eased;
+    if (step !== 1) this.zoomView(glide.anchor, step, glide.shift);
+    if (t < 1) {
+      glide.last = this._camera;
+      return true;
+    }
+    this.zoomAnimation = null;
+    if (glide.exact) {
+      this._camera = glide.target; // exactly, whatever the floats of the steps
+      this.viewChanged();
+    }
+    return false;
+  }
+
+  /** Ends a glide of the view at once, where it was going. */
+  private finishZoom(): void {
+    if (this.zoomAnimation !== null) this.tick(Infinity);
+  }
+
+  /** Zooms the view around `p` by `ratio`; what is drawn or held follows (see `wheel`). */
+  private zoomView(p: ScreenPoint, ratio: number, shift: boolean): void {
     this._camera = zoomAt(this._camera, this._viewport, p, ratio);
     if (this.recorder) {
       this.rope.zoomed(p, ratio); // the end of the stroke stays on the drawing, and looks larger or smaller on the screen
@@ -1782,7 +1938,7 @@ export class Editor {
     const grab = this.grab;
     if (grab === null) return;
     grab.levels = null;
-    if (modifiers.shift) {
+    if (shift) {
       const { zLevel, factor } = this._camera;
       const levels = Math.round(log2Scale(this._camera) - log2Scale(grab.camera));
       grab.levels = levels;
@@ -1895,7 +2051,10 @@ export class Editor {
     this.interruptHold();
     this.setItems([...drawing.items, ...this.finished]);
     this.history.length = 0;
-    if (!this.isDrawing) this._camera = drawing.view;
+    if (!this.isDrawing) {
+      this._camera = drawing.view;
+      this.zoomAnimation = null;
+    }
     this._background = drawing.background ?? DEFAULT_BACKGROUND;
     this.pageTint = tintOf(this._background);
   }
@@ -1912,6 +2071,7 @@ export class Editor {
       this.select(drawing.items); // ready to be placed
     }
     this._camera = drawing.view;
+    this.zoomAnimation = null;
     return true;
   }
 
@@ -1947,12 +2107,14 @@ export class Editor {
     if (this._selection.size === 0) return;
     const present = new Set(items);
     const kept = [...this._selection].filter((item) => present.has(item));
-    if (kept.length < this._selection.size) this.select(kept);
+    // not another selection: what a gesture replaced is selected again just after, with the same pivot
+    if (kept.length < this._selection.size) this.select(kept, true);
   }
 
   /** Goes back to the starting view: the world origin at the middle of the screen, at the starting zoom. */
   resetView(): void {
     this._camera = createCamera();
+    this.zoomAnimation = null;
     this.viewChanged();
   }
 }

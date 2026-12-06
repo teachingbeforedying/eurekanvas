@@ -978,3 +978,25 @@ Après l'exploration en dessinant (`docs/exploration-2026-12-06.md`), Sébastien
 **Pour plus tard**, son idée : enregistrer la couleur de la page comme un rectangle conteneur au `zIndex` le plus profond, à voir avec le chantier du `zIndex`. Aujourd'hui, `Ctrl+O` ajoute les objets d'un fichier sans changer la couleur de la page, qui est pourtant enregistrée dans le fichier.
 
 **Vérifié** : 567 tests (dont un anneau épais vu du centre, `Maj` + glisser depuis un trait, `Ctrl` + `Maj`, le retour à l'objet entier, le miroir dit une fois, `Maj.scroll` aller-retour exact) ; 13 mutations, toutes tuées (une survivait avant le test du retour à l'objet entier) ; dans le navigateur, `P` dit le stylo, `Maj` + glisser depuis un trait sélectionne deux traits sans rien déplacer, les flèches agrandies, « mirrored from left to right », deux crans de `Maj.scroll` agrandissent la vue de 4 ; aucune erreur.
+
+## Le pivot et le zoom animé (2026-12-06)
+
+Deux gênes de l'exploration, choisies par Sébastien (le remplissage attendra).
+
+**Décisions de Sébastien** :
+- **Une croix déplaçable**, comme Inkscape : avec `R`, `S` ou `F` tenu, la croix du centre se prend au bouton gauche et se pose ailleurs. **Tous les gestes** de la sélection se font autour d'elle : `R.lmb`, `R.H` / `R.G`, `S.lmb`, `S.scroll`, les miroirs de `F` (touches et doubles flèches). Elle reste au même point du dessin tant que la sélection est la même, même tournée ou déplacée, et **revient au centre avec une autre sélection**, ou par un double-clic sur elle.
+- **Deux modes de zoom, comme pour le stylo** : le zoom d'un coup (celui d'iC legacy) et le zoom animé ; **`M`** passe de l'un à l'autre (il a écarté `1`, `Q`, `T`, `Z`, `E`, `D`). En mode animé, les crans rapides **s'ajoutent** : la vue glisse en 150 ms jusqu'à l'endroit exact où les crans d'un coup l'auraient mise.
+
+**Mes choix, à juger** :
+- la croix se prend à 10 px ; deux appuis à moins de 400 ms la remettent au centre ; déplacer la croix n'est pas une action à annuler, et `Échap` pendant qu'on la tire la laisse où elle était ;
+- la croix s'affiche aussi avec `F` (elle sert aux miroirs) ;
+- le zoom animé ralentit en arrivant (`1 − (1 − t)³`), autour d'un point de l'écran calculé pour aller de la vue du moment à la vue visée par un seul zoom ; la dernière image est exactement la vue visée ;
+- si autre chose bouge la vue pendant une glissade (un déplacement, une rotation), elle va aussi loin, sans sauter à la fin ; un saut de la vue (`0`, un dessin rechargé, `Échap` en portant) l'arrête ; changer de mode la finit d'un coup ; le mode est gardé par le navigateur ;
+- un cran qui ne zoome pas (un défilement latéral) ne touche plus du tout à la vue.
+
+**Livraison** :
+- **Éditeur** : `pivot`, `pivotDrag`, `pivotOrCenter` ; `select(items, samePivot)` : une resélection après un geste, un retour par `Échap` et le passage intermédiaire de `setItems` gardent le pivot. L'appui de `S.lmb` à moins de 10 px du centre prend désormais la croix : le cas « appuyé au centre » de l'échelle est retiré. `ZoomMode`, `animateZoom`, `tick(time)`, `zoomView` (l'ancien corps de la molette, appelé à chaque pas), `finishZoom`.
+- **Page** : `M` (message « zoom: animated » ou « zoom: at once », gardé dans `zveceditor.zoomMode`) ; la boucle d'images appelle `editor.tick(now)` et redemande une image tant que la vue glisse, puis enregistre la vue où elle s'arrête.
+- **Défaut trouvé par un test** : un cran donné après un déplacement de la vue pendant une glissade perdait le reste du cran précédent (×1,36 au lieu de ×1,44). Il repart maintenant de la vue du moment avec ce reste.
+
+**Vérifié** : 583 tests ; une trentaine de mutations sur le pivot et le zoom, toutes tuées (six survivaient au premier passage : des trous dans les tests, bouchés, qui ont aussi montré le défaut du cran après déplacement et un défilement latéral qui touchait à la vue) ; dans le navigateur, la croix déplacée en (450, 500), un quart de tour de `R.lmb` autour d'elle met le trait exactement où le calcul le prévoit, `M` dit le mode et le garde, aucune erreur. **Pas vu** : la glissade elle-même, image par image (le panneau Browser était caché, la page ne dessinait pas) ; à essayer à la main.
