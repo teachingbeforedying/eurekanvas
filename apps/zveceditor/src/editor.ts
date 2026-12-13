@@ -85,6 +85,8 @@ import {
 import { BLACK_INDEX, INK_COLORS, PAGE_COLORS, WHITE_INDEX, inkGap, lighter, moreOpaque, stepped, tintOf, turnedHue, type Tint } from "./ink";
 import { Rope } from "./rope";
 import { BUCKET_COLOUR_STEP, BUCKET_DEFAULT_COLOUR, BUCKET_DEFAULT_GAP, BUCKET_MAX_GAP, type BucketZone, type Raster, bucketZone, inZone } from "./bucket";
+import { type Shape, exactZone, shapeAt, within } from "./bucket-exact";
+import { type BucketPlace, bucketPlace, shapeOf } from "./bucket-shapes";
 
 type BrushPreview = NonNullable<Scene["brush"]>;
 type Swatch = NonNullable<Scene["swatch"]>;
@@ -107,12 +109,13 @@ export type PixelSource = (scene: Scene) => Raster;
  * What `².F` + the primary button did: filled the stroke around the pointer with the ink of the brush, or emptied it
  * (a transparent brush); nothing, because that stroke is not closed (its ends are `gap` pixels apart, ink to ink),
  * or because no stroke is around the pointer. With the bucket: made an area of the zone around the pointer (`cut`: it
- * reached the edge of the screen, and stops there), or nothing, the brush being transparent.
+ * reached the edge of the screen, and stops there; `exact`: its edge goes along the middle of its borders, rather than
+ * along the pixels), or nothing, the brush being transparent.
  */
 export type FillReport =
   | { readonly kind: "filled"; readonly ink: Ink }
   | { readonly kind: "emptied" }
-  | { readonly kind: "bucket"; readonly ink: Ink; readonly cut: boolean }
+  | { readonly kind: "bucket"; readonly ink: Ink; readonly cut: boolean; readonly exact: boolean }
   | { readonly kind: "transparent" }
   | { readonly kind: "notClosed"; readonly gap: number }
   | { readonly kind: "nothing" };
@@ -147,6 +150,14 @@ function changedAt(item: Item, path: readonly number[], change: (leaf: Item) => 
 /** The stroke or the area at the end of `path` in an object. */
 function leafAt(item: Item, path: readonly number[]): Item {
   return path.reduce<Item>((each, index) => (each as Group).items[index] as Item, item);
+}
+
+/** The area the bucket would make: its contours on the screen, exact or along the pixels, and its place in the drawing. */
+interface BucketPlan {
+  readonly zone: BucketZone;
+  readonly contours: readonly (readonly ScreenPoint[])[];
+  readonly exact: boolean;
+  readonly place: BucketPlace;
 }
 
 /** The area inside a polygon of path commands (its lines only), in square pixels. */
@@ -505,6 +516,10 @@ export class Editor {
   private raster: { readonly items: readonly Item[]; readonly camera: Camera; readonly viewport: Viewport; readonly background: string; readonly raster: Raster } | null = null;
   /** The last zone the bucket found, reused while the pointer stays in it and nothing changes. */
   private bucketFound: { readonly raster: Raster; readonly gap: number; readonly colour: number; readonly zone: BucketZone } | null = null;
+  /** The strokes and areas of the drawing as they are on the screen, for the bucket, and where they are in it. */
+  private bucketShapes: { readonly items: readonly Item[]; readonly camera: Camera; readonly viewport: Viewport; readonly shapes: readonly Shape[]; readonly places: readonly (readonly number[])[] } | null = null;
+  /** What the bucket would make of the last zone it found. */
+  private bucketPlanned: BucketPlan | null = null;
   private _bucketGap = BUCKET_DEFAULT_GAP;
   private _bucketColour = BUCKET_DEFAULT_COLOUR;
   /**
@@ -709,10 +724,10 @@ export class Editor {
     if (!this.filling || !this.pointerInside || this._ink.opacity === 0) return null;
     const ink = { color: this._ink.color, opacity: this._ink.opacity / 2 };
     if (this._fillTool === "bucket") {
-      const zone = this.bucketZoneAt(this.last);
-      if (zone === null) return null;
+      const plan = this.bucketPlanAt(this.last);
+      if (plan === null) return null;
       const commands: PathCommand[] = [];
-      for (const loop of zone.contours) {
+      for (const loop of plan.contours) {
         loop.forEach(({ x, y }, i) => commands.push({ type: i === 0 ? "M" : "L", x, y }));
         commands.push({ type: "Z" });
       }
@@ -788,16 +803,55 @@ export class Editor {
     return zone;
   }
 
+  /** The strokes and areas of the drawing as they are on the screen, in drawing order, and their places in it. */
+  private shapesOnScreen(): { readonly shapes: readonly Shape[]; readonly places: readonly (readonly number[])[] } {
+    const [items, camera, viewport] = [this.finished, this._camera, this._viewport];
+    const known = this.bucketShapes;
+    if (known !== null && known.items === items && known.camera === camera && known.viewport === viewport) return known;
+    const [shapes, places]: [Shape[], number[][]] = [[], []];
+    items.forEach((root, index) => {
+      const placed = placedSections(root);
+      for (const at of strokesIn(root)) {
+        shapes.push(shapeOf(leafAt(root, at.path), placed.slice(at.start, at.end), camera, viewport));
+        places.push([index, ...at.path]);
+      }
+    });
+    this.bucketShapes = { items, camera, viewport, shapes, places };
+    return this.bucketShapes;
+  }
+
   /**
-   * The bucket: makes an area of the zone around `p`, as seen on the screen, over the whole drawing, in the ink of the
-   * brush, as one action. Its contours are those of the zone on the screen, put in the drawing where they are seen, at
-   * the level of the view.
+   * What the bucket would make around `p`: the zone found on the pixels, its exact contour along the middle of its
+   * borders when the shapes explain the pixels (else the contour along the pixels), and its place in the drawing,
+   * under its borders. The contour along the pixels also when a border would be under the area.
+   */
+  private bucketPlanAt(p: ScreenPoint): BucketPlan | null {
+    const zone = this.bucketZoneAt(p);
+    if (zone === null) return null;
+    if (this.bucketPlanned !== null && this.bucketPlanned.zone === zone) return this.bucketPlanned;
+    const { shapes, places } = this.shapesOnScreen();
+    const found = exactZone(zone, shapes);
+    const source = shapeAt(shapes, p);
+    const contours = found.contours ?? zone.contours;
+    const borders = [...found.borders].sort((a, b) => a - b);
+    const details = shapes.flatMap((shape, i) => (i > (source ?? -1) && !found.borders.has(i) && within(shape, contours) ? [i] : []));
+    const { covered, ...place } = bucketPlace(places, source, borders, details);
+    const exact = found.contours !== null && !covered;
+    this.bucketPlanned = { zone, contours: exact ? contours : zone.contours, exact, place };
+    return this.bucketPlanned;
+  }
+
+  /**
+   * The bucket: makes an area of the zone around `p`, as seen on the screen, in the ink of the brush, as one action.
+   * Its contours go along the middle of its borders, or else along the pixels; it is put in the drawing where it is
+   * seen, at the level of the view, just above what gives it its colour, under its borders and the details in it, in
+   * the deepest group that holds them all.
    */
   private bucketAt(p: ScreenPoint): FillReport {
     if (this._ink.opacity === 0) return { kind: "transparent" };
-    const zone = this.bucketZoneAt(p);
-    if (zone === null || zone.contours.length === 0) return { kind: "nothing" };
+    if ((this.bucketPlanAt(p)?.contours.length ?? 0) === 0) return { kind: "nothing" };
     this.interruptHold();
+    const { zone, contours, exact, place } = this.bucketPlanAt(p) as BucketPlan; // the same zone, perhaps in a drawing with a new object
     const { center, zLevel, factor, angle, mirror } = this._camera;
     const turn = turnOf(angle);
     const [mx, my] = [this._viewport.width / 2, this._viewport.height / 2];
@@ -806,9 +860,24 @@ export class Editor {
       const back = unturned(turn, (x - mx) / factor, (y - my) / factor);
       return { x: back.x, y: mirror ? -back.y : back.y };
     };
-    const area: Area = { anchor: center, zLevel, contours: zone.contours.map((loop) => loop.map(local)), fill: this._ink };
-    this.commit([...this.finished, area]);
-    return { kind: "bucket", ink: this._ink, cut: zone.cut };
+    const area: Area = { anchor: center, zLevel, contours: contours.map((loop) => loop.map(local)), fill: this._ink };
+    const report: FillReport = { kind: "bucket", ink: this._ink, cut: zone.cut, exact };
+    if (place.root === null) {
+      this.commit([...this.finished.slice(0, place.at), area, ...this.finished.slice(place.at)]);
+      return report;
+    }
+    const before = this.finished[place.root] as Item;
+    const root = insertedIn(before, place.path, place.at, [area]);
+    const selected = this._selection.has(before) ? [...this._selection].map((item) => (item === before ? root : item)) : null;
+    const part = this._part;
+    this.commit(this.finished.map((item) => (item === before ? root : item)));
+    if (part !== null && part.root === before) {
+      // the part after the area, in the same group, moves up by one
+      const inGroup = place.path.every((index, k) => part.path[k] === index) && part.path.length > place.path.length;
+      const shifted = inGroup && (part.path[place.path.length] as number) >= place.at;
+      this.selectPart(root, shifted ? part.path.map((index, k) => (k === place.path.length ? index + 1 : index)) : part.path, true);
+    } else if (selected !== null) this.select(selected, true);
+    return report;
   }
 
   /** `F` was pressed while the drawing key was held, and no stroke was open: the primary button fills, the wheel chooses the tool. */

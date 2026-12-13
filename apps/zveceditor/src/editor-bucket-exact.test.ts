@@ -1,0 +1,251 @@
+import { describe, expect, it } from "vitest";
+import {
+  type Area,
+  type Group,
+  type Ink,
+  type Item,
+  type PlacedStroke,
+  type Scene,
+  type ScreenPoint,
+  type Viewport,
+  createCamera,
+  createTransform,
+  fillOutline,
+  fromNumber,
+  isArea,
+  isGroup,
+  localToScreen,
+  placedSections,
+  projectSection,
+} from "@eurekanvas/engine";
+import type { Raster } from "./bucket";
+import { Editor } from "./editor";
+
+// With the starting view, world point (x, y) is at screen (100 + x, 60 + y).
+const viewport: Viewport = { width: 200, height: 120 };
+const yellow = { color: "#ffcc00", opacity: 0.7 };
+const blue = { color: "#0000ff", opacity: 1 };
+
+/** A stroke through screen points of the starting view, `width` thick. */
+function stroke(points: readonly (readonly [number, number])[], ink: Ink = { color: "#000000", opacity: 1 }, width = 4): PlacedStroke {
+  const [x0, y0] = points[0] as readonly [number, number];
+  return {
+    sections: [{ anchor: { x: fromNumber(x0 - 100), y: fromNumber(y0 - 60) }, zLevel: 0, points: points.map(([x, y]) => ({ x: x - x0, y: y - y0, width })) }],
+    ink,
+  };
+}
+
+/** An area: a rectangle of the screen of the starting view. */
+function rectangle(x0: number, y0: number, x1: number, y1: number, fill: Ink = blue): Area {
+  return { anchor: { x: fromNumber(0), y: fromNumber(0) }, zLevel: 0, contours: [[{ x: x0 - 100, y: y0 - 60 }, { x: x1 - 100, y: y0 - 60 }, { x: x1 - 100, y: y1 - 60 }, { x: x0 - 100, y: y1 - 60 }]], fill };
+}
+
+const square = (): PlacedStroke => stroke([[60, 30], [140, 30], [140, 90], [60, 90], [60, 30]]);
+
+/** Whether `q` is within the polygons, even-odd. */
+function inside(polygons: readonly (readonly ScreenPoint[])[], q: ScreenPoint): boolean {
+  let found = false;
+  for (const polygon of polygons) {
+    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+      const [a, b] = [polygon[i] as ScreenPoint, polygon[j] as ScreenPoint];
+      if (a.y > q.y !== b.y > q.y && q.x < a.x + ((q.y - a.y) * (b.x - a.x)) / (b.y - a.y)) found = !found;
+    }
+  }
+  return found;
+}
+
+/** Whether `q` is in the ink of a line through `points`, `radii` thick. */
+function inLine(points: readonly ScreenPoint[], radii: readonly number[], q: ScreenPoint): boolean {
+  return points.some((a, i) => {
+    const b = points[i + 1] ?? a;
+    const [dx, dy] = [b.x - a.x, b.y - a.y];
+    const t = Math.min(1, Math.max(0, ((q.x - a.x) * dx + (q.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+    return Math.hypot(a.x + dx * t - q.x, a.y + dy * t - q.y) <= (radii[i] as number);
+  });
+}
+
+/** The scene drawn on a white page, without smoothing, each ink over what is under it at its opacity. */
+function rendered(scene: Scene): Raster {
+  const { width, height } = scene.viewport;
+  const data = new Uint8ClampedArray(width * height * 4).fill(255);
+  const paint = (ink: Ink, covers: (q: ScreenPoint) => boolean): void => {
+    const rgb = [1, 3, 5].map((k) => Number.parseInt(ink.color.slice(k, k + 2), 16));
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (!covers({ x: x + 0.5, y: y + 0.5 })) continue;
+        const at = (y * width + x) * 4;
+        for (let c = 0; c < 3; c++) data[at + c] = Math.round((data[at + c] as number) * (1 - ink.opacity) + (rgb[c] as number) * ink.opacity);
+      }
+    }
+  };
+  for (const placed of scene.sections) {
+    if (placed.fill !== undefined) {
+      const polygons: ScreenPoint[][] = [];
+      for (const command of fillOutline([placed], scene.camera, scene.viewport)) {
+        if (command.type === "M") polygons.push([{ x: command.x, y: command.y }]);
+        else if (command.type === "L") polygons[polygons.length - 1]?.push({ x: command.x, y: command.y });
+      }
+      paint(placed.fill, (q) => inside(polygons, q));
+    }
+    if (placed.area) continue;
+    const projection = projectSection(placed, scene.camera, scene.viewport);
+    if (projection === null) continue;
+    const points = placed.section.points.map((point) => localToScreen(projection, point));
+    const radii = placed.section.points.map((point) => (point.width / 2) * projection.scale);
+    paint(placed.ink, (q) => inLine(points, radii, q));
+  }
+  return { width, height, data, scale: 1 };
+}
+
+/** An editor with these objects, the pixels drawn from them, the brush yellow, its bucket chosen. */
+function bucketEditor(items: readonly Item[]): Editor {
+  const editor = new Editor(viewport);
+  editor.restore({ items, view: createCamera() });
+  editor.setPixelSource(rendered);
+  editor.setInk(yellow);
+  editor.setDrawKeyHeld(true);
+  editor.setMirrorKeyHeld(true);
+  editor.wheel({ x: 0, y: 0 }, 100);
+  return editor;
+}
+
+/** The primary button at `p`, in the fill. */
+function click(editor: Editor, p: ScreenPoint): ReturnType<Editor["takeFillReport"]> {
+  editor.pointerMove(p);
+  editor.pointerDown(p, "primary");
+  editor.pointerUp();
+  return editor.takeFillReport();
+}
+
+/** The contours of the areas of an object, on the screen of the starting view, their points rounded to a millionth and sorted. */
+function areaOnScreen(item: Item): string[][] {
+  const camera = createCamera();
+  return placedSections(item)
+    .filter((placed) => placed.area)
+    .map((placed) => {
+      const projection = projectSection(placed, camera, viewport);
+      if (projection === null) throw new Error("not on the screen");
+      // a contour, placed, is closed by its first point again
+      return placed.section.points.slice(0, -1).map((p) => localToScreen(projection, p)).map(({ x, y }) => `${x.toFixed(6)} ${y.toFixed(6)}`).sort();
+    });
+}
+
+const corners = (points: readonly (readonly [number, number])[]): string[] => points.map(([x, y]) => `${x.toFixed(6)} ${y.toFixed(6)}`).sort();
+
+describe("the exact bucket", () => {
+  it("goes along the middle of the stroke around it, under it", () => {
+    const editor = bucketEditor([square()]);
+    expect(click(editor, { x: 100, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: true });
+    // nothing but the page gives it its colour: under everything
+    expect(editor.items).toHaveLength(2);
+    expect(isArea(editor.items[0] as Item)).toBe(true);
+    expect(areaOnScreen(editor.items[0] as Item)).toEqual([corners([[60, 30], [140, 30], [140, 90], [60, 90]])]);
+    editor.undo();
+    expect(editor.items).toHaveLength(1);
+  });
+
+  it("shows what it would make, exactly", () => {
+    const editor = bucketEditor([square()]);
+    editor.pointerMove({ x: 100, y: 60 });
+    const commands = editor.fillPreview?.commands ?? [];
+    expect(corners(commands.flatMap((c) => ("x" in c ? [[c.x, c.y] as const] : [])))).toEqual(corners([[60, 30], [140, 30], [140, 90], [60, 90]]));
+  });
+
+  it("goes just above what gives it its colour, under its borders and the details in it", () => {
+    const [ground, dot] = [rectangle(20, 10, 180, 110), stroke([[90, 50]], { color: "#000000", opacity: 1 }, 6)];
+    const editor = bucketEditor([ground, square(), dot]);
+    expect(click(editor, { x: 120, y: 70 })?.kind).toBe("bucket");
+    const [first, area, ...rest] = editor.items as Item[];
+    expect(first).toBe(ground);
+    expect(isArea(area as Item)).toBe(true);
+    expect(rest).toHaveLength(2);
+    // the dot stands alone in the zone: no hole for it, the area goes under it
+    expect(areaOnScreen(area as Item)).toEqual([corners([[60, 30], [140, 30], [140, 90], [60, 90]])]);
+  });
+
+  it("goes into the deepest group that holds what gives it its colour and its borders, where it is seen", () => {
+    const turned = createTransform({ origin: { x: fromNumber(0), y: fromNumber(0) }, angle: 30, factor: 0.75 });
+    const group: Group = { items: [rectangle(20, 10, 180, 110), square()], transform: turned };
+    const other = stroke([[5, 5], [15, 5]]);
+    const editor = bucketEditor([group, other]);
+    // the middle of the group, turned around the middle of the screen: still in the square
+    expect(click(editor, { x: 100, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: true });
+    const [after, last] = editor.items as [Group, Item];
+    expect(last).toBe(other);
+    expect(isGroup(after)).toBe(true);
+    expect(after.transform).toBe(turned);
+    expect(after.items).toHaveLength(3);
+    expect(isArea(after.items[1] as Item)).toBe(true);
+    // its contour is the middle line of the square, as the square is seen
+    const placed = placedSections(after);
+    const line = placed[placed.length - 1];
+    const projection = projectSection(line as NonNullable<typeof line>, createCamera(), viewport);
+    const seen = (line?.section.points ?? []).slice(0, -1).map((p) => localToScreen(projection as NonNullable<typeof projection>, p));
+    const shown = areaOnScreen(after)[1] as string[];
+    expect(shown).toHaveLength(4);
+    const close = (a: string, b: ScreenPoint): boolean => {
+      const [x, y] = a.split(" ").map(Number) as [number, number];
+      return Math.hypot(x - b.x, y - b.y) < 1e-6; // rounded to a millionth
+    };
+    for (const point of seen) expect(shown.some((each) => close(each, point))).toBe(true);
+  });
+
+  it("stays under the details in it, out of the group: along the pixels, then, above the group", () => {
+    // too small to be drawn, so no border, but in the zone, above what gives it its colour
+    const detail = stroke([[100, 60], [100.1, 60]], { color: "#000000", opacity: 1 }, 0.1);
+    const group: Group = { items: [rectangle(20, 10, 180, 110), square()] };
+    const editor = bucketEditor([group, detail]);
+    expect(click(editor, { x: 120, y: 70 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: false });
+    expect(editor.items[0]).toBe(group);
+    expect(isArea(editor.items[1] as Item)).toBe(true);
+    expect(editor.items[2]).toBe(detail);
+  });
+
+  it("sees the drawing again when the view changes", () => {
+    const editor = bucketEditor([square()]);
+    editor.pointerMove({ x: 100, y: 60 });
+    expect(editor.fillPreview).not.toBeNull();
+    editor.turnView(90);
+    // turned around the middle of the screen
+    expect(click(editor, { x: 100, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: true });
+    expect(areaOnScreen(editor.items[0] as Item)).toEqual([corners([[60, 30], [140, 30], [140, 90], [60, 90]])]);
+  });
+
+  it("keeps the selection of the group it goes into", () => {
+    const group: Group = { items: [rectangle(20, 10, 180, 110), square()] };
+    const editor = new Editor(viewport);
+    editor.restore({ items: [group], view: createCamera() });
+    editor.pointerDown({ x: 60, y: 60 }, "primary");
+    editor.pointerUp();
+    expect([...editor.selection]).toEqual([group]);
+    editor.setPixelSource(rendered);
+    editor.setInk(yellow);
+    editor.setDrawKeyHeld(true);
+    editor.setMirrorKeyHeld(true);
+    editor.wheel({ x: 0, y: 0 }, 100);
+    expect(click(editor, { x: 100, y: 60 })?.kind).toBe("bucket");
+    expect([...editor.selection]).toEqual([editor.items[0]]);
+    expect((editor.items[0] as Group).items).toHaveLength(3);
+  });
+
+  it("goes along the pixels, above what gives it its colour, when that is all that borders it", () => {
+    const editor = bucketEditor([rectangle(60, 30, 140, 90)]);
+    expect(click(editor, { x: 100, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: false });
+    expect(editor.items).toHaveLength(2);
+    expect(isArea(editor.items[1] as Item)).toBe(true);
+  });
+
+  it("goes along the pixels when a border is under what gives it its colour", () => {
+    // the square seen through a veil: the zone is inside it, its colour from the veil, the square under the veil
+    const veil = rectangle(20, 10, 180, 110, { color: "#0000ff", opacity: 0.5 });
+    const editor = bucketEditor([square(), veil]);
+    expect(click(editor, { x: 100, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: false });
+    expect(editor.items).toHaveLength(3);
+    expect(isArea(editor.items[2] as Item)).toBe(true);
+    // the contour along the pixels: inside the ink of the square
+    const [shown] = areaOnScreen(editor.items[2] as Item) as [string[]];
+    const xs = shown.map((each) => Number(each.split(" ")[0]));
+    expect(Math.min(...xs)).toBeGreaterThan(61.9);
+    expect(Math.max(...xs)).toBeLessThan(138.1);
+  });
+});

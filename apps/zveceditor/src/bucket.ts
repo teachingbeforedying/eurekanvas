@@ -31,6 +31,10 @@ export interface BucketZone {
   readonly scale: number;
   /** 1 for each pixel of the raster in the zone. */
   readonly mask: Uint8Array;
+  /** 1 for each pixel of the raster too far from the colour of the click: the borders. */
+  readonly border: Uint8Array;
+  /** How far from the borders, in pixels of the raster, the gaps were closed: half the width of the widest one. */
+  readonly reach: number;
   /** Its contours, closed, in screen pixels: even-odd, a contour inside another is a hole. */
   readonly contours: readonly (readonly ScreenPoint[])[];
   /** It reaches the edge of the raster: it may go on beyond the screen. */
@@ -91,7 +95,7 @@ export function bucketZone(raster: Raster, at: ScreenPoint, gap: number, colour:
   const contours = traceContours(width, height, mask)
     .map((loop) => simplified(loop, SMOOTHING_PIXELS / scale).map((p) => ({ x: p.x * scale, y: p.y * scale })))
     .filter((loop) => loop.length >= 3);
-  return { width, height, scale, mask, contours, cut };
+  return { width, height, scale, mask, border, reach, contours, cut };
 }
 
 /** The pixels reached from `start`, from side to side, without going through a `wall`. */
@@ -149,7 +153,7 @@ function growInto(width: number, height: number, mask: Uint8Array, border: Uint8
 const FAR = 1e20;
 
 /** For each pixel, the square of its distance to the closest `source` pixel, exactly (Felzenszwalb and Huttenlocher). */
-function squaredDistances(width: number, height: number, source: Uint8Array): Float64Array {
+export function squaredDistances(width: number, height: number, source: Uint8Array): Float64Array {
   const out = new Float64Array(width * height);
   for (let i = 0; i < out.length; i++) out[i] = source[i] === 1 ? 0 : FAR;
   const n = Math.max(width, height);

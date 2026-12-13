@@ -77,7 +77,7 @@ describe("the bucket (².F, the second fill tool)", () => {
     expect(editor.fillTool).toBe("bucket");
   });
 
-  it("makes an area of the zone around the pointer, on top, in the ink of the brush, as one action", () => {
+  it("makes an area of the zone around the pointer, in the ink of the brush, as one action", () => {
     const editor = new Editor(viewport);
     editor.setDrawKeyHeld(true);
     editor.pointerDown({ x: 10, y: 10 }, "primary");
@@ -89,9 +89,11 @@ describe("the bucket (².F, the second fill tool)", () => {
     editor.setDrawKeyHeld(true);
     editor.setMirrorKeyHeld(true);
     editor.wheel({ x: 0, y: 0 }, 100);
-    expect(click(editor, { x: 70, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false });
+    // no stroke draws the square that the pixels show: its edge goes along the pixels
+    expect(click(editor, { x: 70, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: false });
     expect(editor.items).toHaveLength(2);
-    const area = editor.items[1] as Area;
+    // nothing gives it its colour but the page: under the whole drawing
+    const area = editor.items[0] as Area;
     expect(isArea(area)).toBe(true);
     expect(area.fill).toEqual(yellow);
     expect(area.contours).toHaveLength(1);
@@ -122,7 +124,7 @@ describe("the bucket (².F, the second fill tool)", () => {
 
   it("says when the zone reaches the edge of the screen", () => {
     const editor = bucketEditor(source().pixels);
-    expect(click(editor, { x: 5, y: 5 })).toEqual({ kind: "bucket", ink: yellow, cut: true });
+    expect(click(editor, { x: 5, y: 5 })).toEqual({ kind: "bucket", ink: yellow, cut: true, exact: false });
     // the outside, with the outline and its inside as a hole
     expect((editor.items[0] as Area).contours).toHaveLength(2);
   });
@@ -210,8 +212,8 @@ describe("the bucket (².F, the second fill tool)", () => {
     editor.setMirrorKeyHeld(false);
     editor.setDrawKeyHeld(false);
     expect(editor.items).toHaveLength(2);
-    expect(isArea(editor.items[1] as Area)).toBe(true);
-    expect((editor.items[0] as { items: unknown[] }).items).toHaveLength(2);
+    expect(isArea(editor.items[0] as Area)).toBe(true);
+    expect((editor.items[1] as { items: unknown[] }).items).toHaveLength(2);
   });
 
   it("closes the gaps about as wide as its width, set by ².F.B.scroll, between 0 and 32 pixels", () => {
@@ -228,12 +230,12 @@ describe("the bucket (².F, the second fill tool)", () => {
     editor.setWidthKeyHeld(false);
     expect(editor.brushWidth).toBe(brush);
     expect(editor.fillTool).toBe("bucket");
-    expect(click(editor, { x: 70, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false });
+    expect(click(editor, { x: 70, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: false });
     // measured from the middles of the pixels, a width that is odd closes one more pixel: 5 closes 6, 4 does not
     editor.setBucketGap(5);
-    expect(click(editor, { x: 70, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false });
+    expect(click(editor, { x: 70, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: false });
     editor.setBucketGap(4);
-    expect(click(editor, { x: 70, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: true });
+    expect(click(editor, { x: 70, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: true, exact: false });
     editor.setBucketGap(-3);
     expect(editor.bucketGap).toBe(0);
     editor.setBucketGap(2.6);
@@ -255,14 +257,14 @@ describe("the bucket (².F, the second fill tool)", () => {
     expect(editor.ink).toBe(ink);
     editor.setBucketColour(0.33);
     expect(editor.bucketColour).toBe(0.35);
-    // everything is close enough: the whole screen
+    // everything is close enough: the whole screen, with nothing in it to explain, so exact
     editor.setBucketColour(1);
-    expect(click(editor, { x: 70, y: 60 })?.kind).toBe("bucket");
-    // the screen, its corners cut by half a pixel: around the middle of the view, in its units
+    expect(click(editor, { x: 70, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: true, exact: true });
+    // the screen: around the middle of the view, in its units
     const contours = (editor.items[0] as Area).contours;
     expect(contours).toHaveLength(1);
     const corners = (contours[0] as Area["contours"][number]).map(({ x, y }) => `${x.toFixed(6)} ${y.toFixed(6)}`).sort();
-    const expected = [[-100, -59.5], [-99.5, -60], [99.5, -60], [100, -59.5], [100, 59.5], [99.5, 60], [-99.5, 60], [-100, 59.5]];
+    const expected = [[-100, -60], [100, -60], [100, 60], [-100, 60]];
     expect(corners).toEqual(expected.map(([x, y]) => `${(x as number).toFixed(6)} ${(y as number).toFixed(6)}`).sort());
   });
 });

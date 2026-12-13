@@ -499,7 +499,7 @@ function fillToolMessage(): string {
 function fillMessage(report: FillReport): string {
   switch (report.kind) {
     case "bucket":
-      return `area: ${describeInk(report.ink)}${report.cut ? ", cut at the edge of the screen" : ""} (Ctrl+Z removes it)`;
+      return `area: ${describeInk(report.ink)}${report.exact ? "" : ", its edge along the pixels"}${report.cut ? ", cut at the edge of the screen" : ""} (Ctrl+Z removes it)`;
     case "transparent":
       return "the brush is transparent: the bucket would make an invisible area";
     case "filled":
