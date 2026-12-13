@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type Camera, type Point, type Viewport, createCamera, screenToWorld } from "./camera";
 import { type Area, type AreaPoint, type Item, DEFAULT_INK, drawingFromJSON, drawingToJSON, isArea, isGroup, itemStrokes, withTransform } from "./drawing";
-import { add, fromNumber, shift } from "./dyadic";
+import { add, fromNumber, shift, toNumber } from "./dyadic";
 import { coversScreen, fillOutline, insideFill, selectDrawableFills } from "./fill";
 import { inkAt, isBackground, itemBounds, itemsAt, itemsInRectangle, orientedRectangle, screenRectangle } from "./hit";
 import { pathAt } from "./part";
@@ -254,7 +254,11 @@ describe("an area with copies of ink", () => {
   it("keeps its copies and its contours of their own in the file, exactly", () => {
     const area: Area = {
       ...framed(),
-      contours: [squareContour(0, 0, 100), { anchor: pt(40, 40), zLevel: 2, points: squareContour(0, 0, 80) }],
+      contours: [
+        squareContour(0, 0, 100),
+        { anchor: pt(40, 40), zLevel: 2, points: squareContour(0, 0, 80) },
+        { anchor: pt(10, 10), zLevel: 0, points: squareContour(0, 0, 5), transform: createTransform({ angle: 30, factor: 0.75 }) },
+      ],
       copies: [{ section: right }, { section: { ...right, points: right.points.slice(1) }, inks: [red, blue], add: true, transform: createTransform({ angle: 90 }) }],
     };
     const drawing = { items: [area], view: createCamera() };
@@ -263,6 +267,8 @@ describe("an area with copies of ink", () => {
     const { contours, copies } = json.items[0].area;
     expect(contours[0]).toEqual([[0, 0], [100, 0], [100, 100], [0, 100]]);
     expect(contours[1]).toMatchObject({ zLevel: 2, points: [[0, 0], [80, 0], [80, 80], [0, 80]] });
+    expect(contours[1].transform).toBeUndefined();
+    expect(contours[2]).toMatchObject({ zLevel: 0, transform: { angle: 30 } });
     expect(copies[0]).toEqual({ anchor: json.items[0].area.copies[0].anchor, zLevel: 0, points: [[0, 0, 10], [0, 70, 10], [0, 140, 10]] });
     expect(copies[1]).toMatchObject({ points: [[0, 70, 10], [0, 140, 10]], inks: [[0, "#ff0000", 1], [1, "#0000ff", 1]], add: true, transform: { angle: 90 } });
     expect(drawingFromJSON(json)).toEqual(drawing);
@@ -281,6 +287,9 @@ describe("an area with copies of ink", () => {
       return () => drawingFromJSON(copy);
     };
     expect(read(() => undefined)).not.toThrow();
+    // a contour of its own, with a transform of its own
+    const turned = drawingToJSON({ items: [withTransform(framed(), createTransform({ angle: 30 }))], view: createCamera() }).items[0] as unknown as { transform: unknown };
+    expect(read((a) => void ((a["contours"] as unknown[])[1] = { anchor: a["anchor"], zLevel: 0, points: [[0, 0], [1, 1], [1, 0]], transform: turned.transform }))).not.toThrow();
     const bad: ((area: Record<string, unknown>, copy: Record<string, unknown>) => void)[] = [
       (a) => void (a["copies"] = []),
       (a) => void (a["copies"] = "ink"),
@@ -301,6 +310,7 @@ describe("an area with copies of ink", () => {
       (_, c) => void (c["transform"] = { angle: 90 }),
       (a) => void ((a["contours"] as unknown[])[1] = { anchor: { x: "0", y: "0" }, zLevel: 0, points: [[0, 0], [1, 1]] }),
       (a) => void ((a["contours"] as unknown[])[1] = { zLevel: 0, points: [[0, 0], [1, 1], [1, 0]] }),
+      (a) => void ((a["contours"] as unknown[])[1] = { anchor: a["anchor"], zLevel: 0, points: [[0, 0], [1, 1], [1, 0]], transform: { angle: 90 } }),
     ];
     bad.forEach((change, index) => expect(read(change), `change ${index}`).toThrow(SyntaxError));
     expect(drawingFromJSON(JSON.parse(JSON.stringify(json))).items[0]).toEqual(area);
@@ -312,6 +322,26 @@ describe("an area with copies of ink", () => {
   it("places a contour of its own from its anchor at its level", () => {
     const own: Area = { ...framed(), contours: [squareContour(0, 0, 100), { anchor: pt(40, 40), zLevel: 1, points: squareContour(0, 0, 40) }] };
     for (const view of [camera, deep(pt(40, 50), 40)]) expect(outlineOf(own, view)).toEqual(outlineOf(framed(), view));
+  });
+
+  it("places a contour of its own by its own transform, after that of the area", () => {
+    const turn = createTransform({ angle: 90 });
+    const own = createTransform({ origin: pt(50, 50), angle: 30, factor: 0.75 });
+    const hole = { anchor: pt(40, 40), zLevel: 0, points: squareContour(0, 0, 20) };
+    const area: Area = { ...framed(), contours: [squareContour(0, 0, 100), { ...hole, transform: own }] };
+    const [, placed] = placedSections(withTransform(area, turn));
+    // a factor of 0.75: 1.5 with local units half as large
+    expect(placed).toMatchObject({ angle: 120, factor: 1.5, zLevel: 1 });
+    const expected = applyTransform(turn, applyTransform(own, pt(40, 40)));
+    expect(toNumber((placed as NonNullable<typeof placed>).anchor.x)).toBeCloseTo(toNumber(expected.x), 9);
+    expect(toNumber((placed as NonNullable<typeof placed>).anchor.y)).toBeCloseTo(toNumber(expected.y), 9);
+    // without a transform of its own, where the area puts it, as before
+    const [, plain] = placedSections(withTransform({ ...area, contours: [squareContour(0, 0, 100), hole] }, turn));
+    expect(plain).toMatchObject({ angle: 90, factor: 1, anchor: applyTransform(turn, pt(40, 40)) });
+    // and the inside follows: the middle of the turned hole, not in the area; where the hole was, in it
+    expect(itemsAt([area], camera, viewport, at(50, 50))).toEqual([]);
+    expect(itemsAt([{ ...area, contours: [squareContour(0, 0, 100), hole] }], camera, viewport, at(45, 45))).toEqual([]);
+    expect(itemsAt([area], camera, viewport, at(41, 41))).toEqual([0]);
   });
 
   it("places its copies with the first of its contours, where the area and their own transform put them", () => {

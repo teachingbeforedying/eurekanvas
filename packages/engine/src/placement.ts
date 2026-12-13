@@ -11,7 +11,7 @@
  */
 
 import { type Camera, type Point, type ScreenPoint, type Turn, type Viewport, turnOf, turned, worldToScreen } from "./camera";
-import { type Area, DEFAULT_INK, type Ink, type Item, contourPlace, isArea, isGroup } from "./drawing";
+import { type Area, type AreaContour, DEFAULT_INK, type Ink, type Item, contourPlace, isArea, isGroup } from "./drawing";
 import { add, equals, fromNumber, mul, neg, shift, sub, toNumber } from "./dyadic";
 import type { Section } from "./stroke";
 import { type Transform, applyTransform, composeTransforms } from "./transform";
@@ -226,7 +226,10 @@ function collect(item: Item, outer: Transform | null, into: PlacedSection[]): vo
     for (const member of item.items) collect(member, t, into);
   } else if (isArea(item)) {
     areaSections(item).forEach((section, c) => {
-      const placed = t === null ? placedAlone(section, NO_LINE, item, undefined, item.fill, true) : placeSection(section, t, NO_LINE, item, undefined, item.fill, true);
+      // a contour with a transform of its own: placed by it, after that of the area
+      const contour = item.contours[c] as AreaContour;
+      const own = "points" in contour && contour.transform !== undefined ? (t === null ? contour.transform : composeTransforms(t, contour.transform)) : t;
+      const placed = own === null ? placedAlone(section, NO_LINE, item, undefined, item.fill, true) : placeSection(section, own, NO_LINE, item, undefined, item.fill, true);
       into.push(c === 0 && item.copies !== undefined ? { ...placed, copies: placedCopies(item, t) } : placed);
     });
   } else {

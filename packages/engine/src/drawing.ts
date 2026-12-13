@@ -112,13 +112,18 @@ export interface AreaPoint {
   readonly y: number;
 }
 
-/** A contour of an area measured from its own anchor, at its own level, instead of those of its area. */
+/**
+ * A contour of an area measured from its own anchor, at its own level, instead of those of its area; and placed by
+ * its own transform after that of its area, when it has one (a hole at the line of a stroke in a turned group, see
+ * `InkCopy`).
+ */
 export interface PlacedContour {
   readonly anchor: Point;
   /** Integer. */
   readonly zLevel: number;
   /** At least 3 points, finite. */
   readonly points: readonly AreaPoint[];
+  readonly transform?: Transform;
 }
 
 /** A contour of an area: its points, from the anchor of its area at its level, or from its own (`PlacedContour`). */
@@ -214,7 +219,12 @@ export type InkChangeJSON = readonly [number, number, string, number];
 /** A contour of an area: its points `[x, y]`, or the same with its own anchor and level. */
 export type AreaContourJSON =
   | readonly (readonly [number, number])[]
-  | { readonly anchor: { readonly x: string; readonly y: string }; readonly zLevel: number; readonly points: readonly (readonly [number, number])[] };
+  | {
+      readonly anchor: { readonly x: string; readonly y: string };
+      readonly zLevel: number;
+      readonly points: readonly (readonly [number, number])[];
+      readonly transform?: TransformJSON;
+    };
 
 /** A copy of ink carried by an area (`InkCopy`): where its ink changes is `[point, color, opacity]`, from that point on. */
 export interface InkCopyJSON {
@@ -305,7 +315,14 @@ function itemToJSON(item: Item): ItemJSON {
     json = { group: item.items.map(itemToJSON) };
   } else if (isArea(item)) {
     const contours = item.contours.map((contour): AreaContourJSON =>
-      "points" in contour ? { anchor: pointToJSON(contour.anchor), zLevel: contour.zLevel, points: pairs(contour.points) } : pairs(contour),
+      "points" in contour
+        ? {
+            anchor: pointToJSON(contour.anchor),
+            zLevel: contour.zLevel,
+            points: pairs(contour.points),
+            ...(contour.transform && { transform: transformToJSON(contour.transform) }),
+          }
+        : pairs(contour),
     );
     const copies = item.copies === undefined ? {} : { copies: item.copies.map(copyToJSON) };
     json = {
@@ -431,7 +448,8 @@ function readContourPoints(raw: unknown, name: string): AreaPoint[] {
 /** A contour: `[[x, y], ...]`, or `{ "anchor", "zLevel", "points" }` (version 5). */
 function readContour(raw: unknown, name: string, version: number): AreaContour {
   if (!isRecord(raw) || version < 5) return readContourPoints(raw, name);
-  return { anchor: readPoint(raw["anchor"], `the anchor of ${name}`), zLevel: readLevel(raw["zLevel"], name), points: readContourPoints(raw["points"], name) };
+  const contour: PlacedContour = { anchor: readPoint(raw["anchor"], `the anchor of ${name}`), zLevel: readLevel(raw["zLevel"], name), points: readContourPoints(raw["points"], name) };
+  return raw["transform"] === undefined ? contour : { ...contour, transform: readTransform(raw["transform"], name) };
 }
 
 /** A copy of ink: `{ "anchor", "zLevel", "points", "inks"?, "add"?, "transform"? }`. */
