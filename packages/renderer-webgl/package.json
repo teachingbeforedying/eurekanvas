@@ -1,0 +1,22 @@
+{
+  "name": "@eurekanvas/renderer-webgl",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Draws eurekanvas drawings with WebGL 2, multisampled",
+  "license": "MIT",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.json",
+    "browsers": "node -e \"process.env.PLAYWRIGHT_BROWSERS_PATH = '0'; require('node:child_process').execSync('npx playwright install --only-shell chromium', { stdio: 'inherit' })\""
+  },
+  "dependencies": {
+    "@eurekanvas/engine": "*"
+  },
+  "devDependencies": {
+    "@vitest/browser-playwright": "5.0.5",
+    "playwright": "^1.66.0"
+  }
+}

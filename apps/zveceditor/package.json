@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@eurekanvas/engine": "*",
-    "@eurekanvas/renderer-fabric": "*"
+    "@eurekanvas/renderer-fabric": "*",
+    "@eurekanvas/renderer-webgl": "*"
   }
 }

@@ -36,6 +36,11 @@ export interface FabricRendererOptions {
   readonly touchingColor?: string;
   /** Passed on to `selectDrawableSections`. */
   readonly maxLevelGap?: number;
+  /**
+   * Draws only the marks (frames, handles, rectangle, brush, swatch, previews, the band that marks a background), on a
+   * transparent page, over a drawing rendered by another renderer. For as long as the WebGL renderer does not draw them.
+   */
+  readonly marksOnly?: boolean;
 }
 
 /** Space between the selected ink and its frame, in pixels. */
@@ -489,15 +494,17 @@ export class FabricRenderer implements Renderer {
   private drawn = 0;
   /** While `pixels` draws: the drawing alone, without the band that marks a background. */
   private bare = false;
+  private readonly marksOnly: boolean;
 
   constructor(element: HTMLCanvasElement, viewport: Viewport, options: FabricRendererOptions = {}) {
     this.selectionColor = options.selectionColor ?? "#1a66ff";
     this.touchingColor = options.touchingColor ?? "#1f9d55";
     this.maxLevelGap = options.maxLevelGap;
+    this.marksOnly = options.marksOnly ?? false;
     this.canvas = new StaticCanvas(element, {
       width: viewport.width,
       height: viewport.height,
-      backgroundColor: DEFAULT_BACKGROUND,
+      backgroundColor: this.marksOnly ? "" : DEFAULT_BACKGROUND,
       renderOnAddRemove: false,
     });
     this.frame = new Rect({ ...OVERLAY, fill: "", stroke: this.selectionColor, strokeDashArray: DASHES });
@@ -517,7 +524,7 @@ export class FabricRenderer implements Renderer {
   }
 
   render(scene: Scene): void {
-    const background = scene.background ?? DEFAULT_BACKGROUND;
+    const background = this.marksOnly ? "" : (scene.background ?? DEFAULT_BACKGROUND);
     if (this.canvas.backgroundColor !== background) this.canvas.backgroundColor = background;
     const options = this.maxLevelGap === undefined ? {} : { maxLevelGap: this.maxLevelGap };
     const drawable = selectDrawableSections(scene.sections, scene.camera, scene.viewport, options);
@@ -544,7 +551,7 @@ export class FabricRenderer implements Renderer {
     let ringAt = -1;
     let layers = 0;
     // the drawable sections of a stroke follow each other
-    for (let i = 0; i < drawable.length; ) {
+    for (let i = this.marksOnly ? drawable.length : 0; i < drawable.length; ) {
       const { owner, ink } = (drawable[i] as DrawableSection).placed;
       fillsUpTo(firstOf.get(owner) ?? Infinity);
       const run: Path[] = [];
@@ -576,7 +583,7 @@ export class FabricRenderer implements Renderer {
         next.push((this.layers[layers++] ??= new Layer(this.scratch, this.second)).translucent(run, ink.opacity));
       }
     }
-    fillsUpTo(Infinity); // those whose stroke is not on the screen: from inside a large filled shape
+    if (!this.marksOnly) fillsUpTo(Infinity); // those whose stroke is not on the screen: from inside a large filled shape
     if (scene.fillPreview && !invisible(scene.fillPreview.ink)) {
       // over the drawing: what a fill would fill
       const { commands, ink } = scene.fillPreview;

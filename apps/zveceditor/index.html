@@ -17,6 +17,12 @@
         touch-action: none; /* the page handles the pointer itself */
         cursor: crosshair;
       }
+      #marks {
+        position: fixed;
+        left: 0;
+        top: 0;
+        pointer-events: none; /* the pointer goes to the drawing under it */
+      }
       #hud {
         position: fixed;
         top: 8px;
@@ -60,6 +66,7 @@
   </head>
   <body>
     <canvas id="canvas"></canvas>
+    <canvas id="marks"></canvas>
     <pre id="hud" hidden></pre>
     <div id="message" role="status" hidden></div>
     <script type="module" src="/src/main.ts"></script>

@@ -1,21 +1,26 @@
 import { type Drawing, type ScreenPoint, type Viewport, drawingFromJSON, drawingToJSON, log2Scale } from "@eurekanvas/engine";
 import { colorName, describeInk } from "./ink";
 import { FabricRenderer } from "@eurekanvas/renderer-fabric";
+import { WebGLRenderer } from "@eurekanvas/renderer-webgl";
 import { buttonChanges, describePen, drawingFileName, nextPen, parseStoredBrushWidth, parseStoredBucket, parseStoredInk, parseStoredPen, parseStoredTint, stepPen } from "./controls";
 import { Editor, type FillReport, type InkKey, type Modifiers, type Pen, type SelectionReport } from "./editor";
 import { keepUnreadable, loadAutosave, saveAutosave } from "./storage";
 
 const canvas = document.getElementById("canvas") as HTMLCanvasElement | null;
+const marksCanvas = document.getElementById("marks") as HTMLCanvasElement | null;
 const hud = document.getElementById("hud");
 const message = document.getElementById("message");
-if (!canvas || !hud || !message) throw new Error("the page is missing #canvas, #hud or #message");
+if (!canvas || !marksCanvas || !hud || !message) throw new Error("the page is missing #canvas, #marks, #hud or #message");
 
 function windowViewport(): Viewport {
   return { width: Math.max(1, window.innerWidth), height: Math.max(1, window.innerHeight) };
 }
 
 const editor = new Editor(windowViewport());
-const renderer = new FabricRenderer(canvas, editor.viewport);
+const renderer = new WebGLRenderer(canvas, editor.viewport);
+// the marks (frames, handles, rectangle, brush, previews), drawn by fabric on a transparent canvas over the drawing,
+// for as long as the WebGL renderer does not draw them
+const marks = new FabricRenderer(marksCanvas, editor.viewport, { marksOnly: true });
 // the bucket finds its zones on the pixels of the drawing, drawn alone; the whole scene is drawn again right after
 editor.setPixelSource((scene) => renderer.pixels(scene));
 
@@ -317,7 +322,9 @@ function invalidate(): void {
     frameRequested = false;
     const glided = editor.isZoomAnimating;
     const gliding = editor.tick(now); // the view gliding to the zoom of the notches, when it is animated
-    renderer.render(editor.scene);
+    const scene = editor.scene;
+    renderer.render(scene);
+    marks.render(scene);
     updateCursor();
     if (!hud!.hidden) updateHud();
     if (gliding) invalidate();
@@ -338,7 +345,7 @@ function updateHud(): void {
   const stats = editor.stats;
   hud!.textContent = [
     `zoom 2^${log2Scale(camera).toFixed(2)}   (level ${camera.zLevel}, factor ${camera.factor.toFixed(3)})   angle ${Number(camera.angle.toFixed(2))}°${camera.mirror ? "   mirrored" : ""}`,
-    `objects ${editor.items.length} · selected ${editor.selection.size} · strokes ${stats.strokes} · sections ${stats.sections} · points ${stats.points} · drawn sections ${renderer.drawnSections}`,
+    `objects ${editor.items.length} · selected ${editor.selection.size} · strokes ${stats.strokes} · sections ${stats.sections} · points ${stats.points} · drawn sections ${renderer.drawnSections} · ${renderer.samples} samples a pixel`,
     describePen(editor.pen, editor.ropeNow),
     `brush: ${Number(editor.brushWidth.toFixed(1))} px   (hold ² and B, turn the wheel; tap S while drawing: for this stroke only)`,
     `brush ink: ${describeInk(editor.ink)}   ink: ${describeInk(editor.generalInk)}   page: ${colorName(editor.background)}`,
@@ -770,6 +777,7 @@ window.addEventListener("blur", () => {
 window.addEventListener("resize", () => {
   editor.resize(windowViewport());
   renderer.resize(editor.viewport);
+  marks.resize(editor.viewport);
   invalidate();
 });
 

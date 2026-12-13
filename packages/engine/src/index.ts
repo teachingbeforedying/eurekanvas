@@ -95,6 +95,7 @@ export { type Part, insertedIn, partOf, pathAt, replacedPart } from "./part";
 export { type FarPiece, farAxis, farOutline, farPieces } from "./far";
 export { type DrawableFill, coversScreen, endGap, fillOutline, insideFill, selectDrawableFills } from "./fill";
 export { type OutlinePoint, type PathCommand, strokeOutline } from "./outline";
+export { type PolygonCorner, arcChords, capsulePolygon, discPolygon, strokePolygons } from "./tessellate";
 export {
   type DrawableSection,
   type Renderer,
