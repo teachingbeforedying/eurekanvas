@@ -87,7 +87,7 @@ import { BLACK_INDEX, INK_COLORS, PAGE_COLORS, WHITE_INDEX, inkGap, lighter, mor
 import { Rope } from "./rope";
 import { BUCKET_COLOUR_STEP, BUCKET_DEFAULT_COLOUR, BUCKET_DEFAULT_GAP, BUCKET_MAX_GAP, type BucketZone, type Raster, bucketZone, inZone } from "./bucket";
 import { type Shape, exactZone, inkRuns, shapeAt, within } from "./bucket-exact";
-import { type BucketPlace, bucketPlace, inkCopies, placedInkCopies, shapeOf } from "./bucket-shapes";
+import { type BucketPlace, areaCopies, bucketPlace, inkCopies, placedInkCopies, shapeOf } from "./bucket-shapes";
 
 type BrushPreview = NonNullable<Scene["brush"]>;
 type Swatch = NonNullable<Scene["swatch"]>;
@@ -837,8 +837,8 @@ export class Editor {
     if (zone === null) return null;
     if (this.bucketPlanned !== null && this.bucketPlanned.zone === zone) return this.bucketPlanned;
     const { shapes, places } = this.shapesOnScreen();
-    const found = exactZone(zone, shapes);
     const source = shapeAt(shapes, p);
+    const found = exactZone(zone, shapes, source);
     const contours = found.contours ?? zone.contours;
     const details = shapes.flatMap((shape, i) => (i > (source ?? -1) && !found.borders.has(i) && within(shape, contours) ? [i] : []));
     const place = bucketPlace(places, source, details);
@@ -847,8 +847,13 @@ export class Editor {
       .flatMap((b) => {
         const runs = inkRuns(shapes[b] as Shape, contours);
         const [index, ...path] = places[b] as readonly number[];
-        return runs.length === 0 ? [] : inkCopies(this.finished[index as number] as Item, path, runs);
+        return runs.length === 0 ? [] : inkCopies(this.finished[index as number] as Item, path, runs, found.holding.has(b));
       });
+    // along the contours of an area, it holds the ink it holds, and takes away the ink it takes away
+    if (source !== null && found.borders.has(source)) {
+      const [index, ...path] = places[source] as readonly number[];
+      copies.push(...areaCopies(this.finished[index as number] as Item, path));
+    }
     this.bucketPlanned = { zone, contours, exact: found.contours !== null, place, copies };
     return this.bucketPlanned;
   }
@@ -856,7 +861,9 @@ export class Editor {
   /**
    * The bucket: makes an area of the zone around `p`, as seen on the screen, in the ink of the brush, as one action.
    * Its contours go along the middle of its borders, or else along the pixels, and it takes away the ink of its
-   * borders (copies of it, see `InkCopy`), so that it stops at the edge of that ink; it is put in the drawing where it
+   * borders (copies of it, see `InkCopy`), so that it stops at the edge of that ink. In a thick ink, its contours go
+   * round that ink a little outside, and it adds a copy of it, so that it is that ink. Along the contours of an area,
+   * it holds and takes away the ink that area does. It is put in the drawing where it
    * is seen, at the level of the view, just above what gives it its colour, under the details in it, in the deepest
    * group that holds them all.
    */

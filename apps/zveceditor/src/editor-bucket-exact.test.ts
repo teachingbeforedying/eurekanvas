@@ -293,11 +293,118 @@ describe("the exact bucket", () => {
     expect((editor.items[0] as Group).items).toHaveLength(3);
   });
 
-  it("goes along the pixels, above what gives it its colour, when that is all that borders it", () => {
+  it("goes along the contours of an area that the page is all around, just above it", () => {
     const editor = bucketEditor([rectangle(60, 30, 140, 90)]);
-    expect(click(editor, { x: 100, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: false });
+    expect(click(editor, { x: 100, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: true });
     expect(editor.items).toHaveLength(2);
     expect(isArea(editor.items[1] as Item)).toBe(true);
+    expect(areaOnScreen(editor.items[1] as Item)).toEqual([corners([[60, 30], [140, 30], [140, 90], [60, 90]])]);
+    expect((editor.items[1] as Area).copies).toBeUndefined();
+  });
+
+  it("goes along the middle line of a filled stroke that the page is all around, and takes its ink away", () => {
+    const filled = { ...square(), fill: blue };
+    const editor = bucketEditor([filled]);
+    expect(click(editor, { x: 100, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: true });
+    expect(editor.items).toHaveLength(2);
+    const area = editor.items[1] as Area;
+    expect(areaOnScreen(area)).toEqual([corners([[60, 30], [140, 30], [140, 90], [60, 90]])]);
+    const section = filled.sections[0] as NonNullable<PlacedStroke["sections"][number]>;
+    expect(area.copies).toEqual([{ section: { anchor: section.anchor, zLevel: 0, points: section.points } }]);
+  });
+
+  it("is all the ink of a thick stroke that turns tightly, and nothing else", () => {
+    const points: [number, number][] = [[30, 30], [48, 90], [66, 30], [84, 90], [102, 30], [120, 90], [138, 30]];
+    const zigzag = stroke(points, { color: "#000000", opacity: 1 }, 18);
+    const editor = bucketEditor([zigzag]);
+    expect(click(editor, { x: 39, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: true });
+    const area = editor.items[1] as Area;
+    const [fill] = selectDrawableFills(placedSections(area), createCamera(), viewport);
+    const at = (p: ScreenPoint) => insideDrawnFill(fill?.commands ?? [], fill?.copies, createCamera(), viewport, p);
+    const line = points.map(([x, y]) => ({ x, y }));
+    const radii = points.map(() => 9);
+    let wrong = 0;
+    for (let y = 0; y < viewport.height; y += 0.5) {
+      for (let x = 0; x < viewport.width; x += 0.5) if (at({ x, y }) !== inLine(line, radii, { x, y })) wrong += 1;
+    }
+    expect(wrong).toBe(0);
+  });
+
+  it("holds the ink that an area holds, filling it again", () => {
+    const thick = stroke([[40, 60], [160, 60]], { color: "#000000", opacity: 1 }, 30);
+    const turned = createTransform({ origin: { x: fromNumber(0), y: fromNumber(0) }, angle: 30, factor: 0.75 });
+    const editor = bucketEditor([{ items: [thick], transform: turned }]);
+    expect(click(editor, { x: 100, y: 60 })).toMatchObject({ kind: "bucket", exact: true });
+    expect(click(editor, { x: 100, y: 60 })).toMatchObject({ kind: "bucket", exact: true });
+    const group = editor.items[0] as Group;
+    expect(group.items).toHaveLength(3);
+    const [first, second] = [group.items[1] as Area, group.items[2] as Area];
+    expect(second.copies?.map((copy) => copy.add)).toEqual([true]);
+    // the same ink, placed where the first area places it
+    const ink = (area: Area) => {
+      const [fill] = selectDrawableFills(placedSections({ items: [area], transform: turned }), createCamera(), viewport);
+      return (p: ScreenPoint) => insideDrawnFill(fill?.commands ?? [], fill?.copies, createCamera(), viewport, p);
+    };
+    const [a, b] = [ink(first), ink(second)];
+    let differ = 0;
+    for (let y = 0; y < viewport.height; y += 1) for (let x = 0; x < viewport.width; x += 1) if (a({ x, y }) !== b({ x, y })) differ += 1;
+    expect(differ).toBe(0);
+  });
+
+  it("takes away the ink that an area takes away, filling it again above its border", () => {
+    const made = bucketEditor([square()]);
+    made.setInk(blue);
+    expect(click(made, { x: 100, y: 60 })).toMatchObject({ kind: "bucket", exact: true });
+    // the area put above its border: it still does not paint under its ink
+    const [area, border] = made.items as [Area, Item];
+    const editor = bucketEditor([border, area]);
+    expect(click(editor, { x: 100, y: 60 })).toMatchObject({ kind: "bucket", exact: true });
+    const second = editor.items[2] as Area;
+    const [fill] = selectDrawableFills(placedSections(second), createCamera(), viewport);
+    const at = (p: ScreenPoint) => insideDrawnFill(fill?.commands ?? [], fill?.copies, createCamera(), viewport, p);
+    expect(at({ x: 100, y: 60 })).toBe(true);
+    expect(at({ x: 100, y: 31 })).toBe(false);
+    expect(at({ x: 100, y: 33 })).toBe(true);
+  });
+
+  it("holds the ink that an area holds where that area is placed, turned", () => {
+    const thick = stroke([[40, 60], [160, 60]], { color: "#000000", opacity: 1 }, 30);
+    const made = bucketEditor([thick]);
+    made.setInk(blue); // opaque: the stroke is not seen through it
+    expect(click(made, { x: 100, y: 60 })).toMatchObject({ kind: "bucket", exact: true });
+    // the area turned a quarter round the middle of the screen: upright, above the stroke
+    const quarter = createTransform({ origin: { x: fromNumber(0), y: fromNumber(0) }, angle: 90, factor: 1 });
+    const turned: Area = { ...(made.items[1] as Area), transform: quarter };
+    const editor = bucketEditor([thick, turned]);
+    expect(click(editor, { x: 100, y: 20 })).toMatchObject({ kind: "bucket", exact: true });
+    const second = editor.items[2] as Area;
+    expect(second.copies?.[0]?.transform).toEqual(quarter);
+    const ink = (item: Item) => {
+      const [fill] = selectDrawableFills(placedSections(item), createCamera(), viewport);
+      return (p: ScreenPoint) => insideDrawnFill(fill?.commands ?? [], fill?.copies, createCamera(), viewport, p);
+    };
+    const [a, b] = [ink(turned), ink(second)];
+    let differ = 0;
+    for (let y = 0; y < viewport.height; y += 1) for (let x = 0; x < viewport.width; x += 1) if (a({ x, y }) !== b({ x, y })) differ += 1;
+    expect(differ).toBe(0);
+    expect(b({ x: 100, y: 20 })).toBe(true);
+    expect(b({ x: 60, y: 60 })).toBe(false);
+  });
+
+  it("is the ink of a thick stroke clicked in it, but the strokes across it, which it goes to the middle of", () => {
+    const thick = stroke([[40, 60], [160, 60]], { color: "#000000", opacity: 1 }, 30);
+    const across = stroke([[100, 20], [100, 100]], { color: "#ff0000", opacity: 1 }, 4);
+    const editor = bucketEditor([thick, across]);
+    expect(click(editor, { x: 70, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: true });
+    expect(editor.items).toHaveLength(3);
+    const area = editor.items[1] as Area;
+    expect(isArea(area)).toBe(true);
+    // the ink of the thick stroke, added: the area is there only; the stroke across, taken away
+    expect(area.copies?.map((copy) => copy.add === true)).toEqual([true, false]);
+    const [fill] = selectDrawableFills(placedSections(area), createCamera(), viewport);
+    const at = (p: ScreenPoint) => insideDrawnFill(fill?.commands ?? [], fill?.copies, createCamera(), viewport, p);
+    for (const p of [{ x: 70, y: 60 }, { x: 70, y: 46 }, { x: 70, y: 74 }, { x: 26, y: 60 }, { x: 97, y: 60 }]) expect(at(p)).toBe(true);
+    for (const p of [{ x: 70, y: 44 }, { x: 70, y: 76 }, { x: 24, y: 60 }, { x: 99, y: 60 }, { x: 110, y: 60 }]) expect(at(p)).toBe(false);
   });
 
   it("goes along the pixels when a border is under what gives it its colour", () => {

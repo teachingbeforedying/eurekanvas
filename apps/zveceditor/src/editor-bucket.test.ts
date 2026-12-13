@@ -232,9 +232,12 @@ describe("the bucket (².F, the second fill tool)", () => {
     expect(editor.brushWidth).toBe(brush);
     expect(editor.fillTool).toBe("bucket");
     expect(click(editor, { x: 70, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: false });
-    // measured from the middles of the pixels, a width that is odd closes one more pixel: 5 closes 6, 4 does not
+    // measured from the middles of the pixels, a width that is odd closes one more pixel: 5 closes 6, 4 does not (the
+    // area undone each time: the pixels drawn here do not show it)
+    editor.undo();
     editor.setBucketGap(5);
     expect(click(editor, { x: 70, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: false });
+    editor.undo();
     editor.setBucketGap(4);
     expect(click(editor, { x: 70, y: 60 })).toEqual({ kind: "bucket", ink: yellow, cut: true, exact: false });
     editor.setBucketGap(-3);

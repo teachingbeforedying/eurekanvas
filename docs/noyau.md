@@ -1312,3 +1312,38 @@ Le contrôle par mutation attrape les 10 mutations essayées, une fois ajoutés 
 - un nouveau seau dans une zone déjà faite.
 
 Reste en pixels, comme en B1 : un bord vu à travers ce qui donne sa couleur (un voile translucide par-dessus).
+
+## Le seau, étape B2c : les zones bordées par ce qui leur donne leur couleur (2026-12-13)
+
+Fait (`exactZone` reçoit la forme sous le clic, la source) :
+- **Une zone, ou un trait rempli, entourés de la page.** Vers l'extérieur, on ne trouve que la source. Le bord est celui de son intérieur : les contours de la zone, ou la ligne du milieu du trait, dont l'encre est copiée et retirée.
+- **L'encre épaisse.** Depuis l'intérieur de l'encre de la source, le bord est le dehors de cette encre. Le contour suit les pixels, poussés de 2 px vers l'extérieur, et la zone ajoute une copie de l'encre de la source (`add`). Elle n'est peinte que là. Les traits qui croisent l'encre restent des bords, au milieu, et leur encre est retirée.
+- **Un nouveau seau dans une zone** qui suit ses contours reprend toutes ses copies, ajoutées et retirées, placées là où cette zone est placée. Sans elles, une zone faite dans l'encre épaisse déborderait de 2 px.
+
+Ce qui fait tenir l'encre épaisse :
+- La copie ajoutée limite la peinture à l'encre. Le contour n'a donc qu'à contenir l'encre sans jamais y entrer, et un morceau de page qu'il prend en trop ne se peint pas.
+- **Un point poussé dans l'encre, ou à moins d'un demi-pixel**, est retiré du contour. C'est le bout d'un creux étroit de la page, poussé vers son fond. Un petit trou de page dont tous les points sont dans ce cas disparaît : la zone passe dessus sans le peindre.
+- **Au bout d'un creux**, l'encre d'en face est trop près pour dire où est le bord. Jusqu'à 8 points sans étiquette entre deux points le long de la même encre la suivent aussi.
+- Là où le contour poussé se replie sur lui-même dans un creux, la boucle n'enferme que de la page. Je retirais d'abord ces boucles ; une fois les points dans l'encre retirés, cela ne changeait plus rien, alors ce code est parti.
+
+Vérifié dans le panneau, avec 8 sous-points, sur un dessin d'essai (le dessin enregistré de Sébastien gardé de côté puis remis, identique) :
+- six traits épais : un zigzag, une étoile à dix branches, un anneau, un gribouillis qui se croise, une spirale et un zigzag très serré ;
+- remplis au seau dans trois vues (de 0,3 à 1 pixel d'écran par unité), ils donnent la même image, octet pour octet, que le trait repeint en jaune ;
+- c'est vrai en vue d'ensemble, et zoomé 2⁴, 2⁸ et 2¹⁶ fois là où le contour passe le plus près de l'encre ;
+- le C épais coupé d'un trait rouge s'arrête sous le trait, net ;
+- un second seau dans un voile translucide rempli reste sur son encre ;
+- enregistré puis relu : identique.
+
+Tests :
+- une propriété sur des pixels lissés comme à l'écran (une étoile, un trait qui se croise, un zigzag) : le contour n'entre jamais dans l'encre, et toute l'encre est dedans ;
+- les trois cas dans l'éditeur ;
+- le second seau sur une zone, dans un groupe tourné, ou tournée elle-même, ou passée au-dessus de son bord.
+
+Le contrôle par mutation attrape 10 des 12 mutations essayées. Les deux autres ne changent rien de visible :
+- fermer explicitement le contour d'un seul tenant, que le polygone ferme déjà ;
+- la marge d'un demi-pixel autour de l'encre (sans elle, les essais restent justes ; je la garde, car les sous-points du bord tombent là).
+
+Reste en pixels, comme avant :
+- un bord vu à travers ce qui donne sa couleur (un voile translucide par-dessus) ;
+- une encre épaisse en dégradé quand la tolérance n'en prend qu'une partie.
+

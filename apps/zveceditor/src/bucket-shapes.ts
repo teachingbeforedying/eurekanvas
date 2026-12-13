@@ -112,7 +112,7 @@ export function transformAt(root: Item, path: readonly number[]): Transform | un
  * transform of its own): each run of points from its section as it is (the same anchor, the same level, the same
  * numbers), with the inks of these points when its ink changes along it, placed where the stroke is.
  */
-export function inkCopies(root: Item, path: readonly number[], runs: readonly InkRun[]): InkCopy[] {
+export function inkCopies(root: Item, path: readonly number[], runs: readonly InkRun[], add = false): InkCopy[] {
   let stroke = root;
   for (const index of path) stroke = (stroke as Group).items[index] as Item;
   if (!("sections" in stroke)) return [];
@@ -123,8 +123,26 @@ export function inkCopies(root: Item, path: readonly number[], runs: readonly In
     return {
       section: { anchor: section.anchor, zLevel: section.zLevel, points: section.points.slice(from, to + 1) },
       ...(inks && { inks }),
+      ...(add && { add: true as const }),
       ...(transform && { transform }),
     };
+  });
+}
+
+/**
+ * The copies of ink of the area at the end of `path` in `root`, for an area put where the world is: an area that goes
+ * along its contours (outside the ink it holds, in the middle of the ink it takes away) holds and takes away that ink
+ * too.
+ */
+export function areaCopies(root: Item, path: readonly number[]): InkCopy[] {
+  let area = root;
+  for (const index of path) area = (area as Group).items[index] as Item;
+  if (!isArea(area)) return [];
+  const placed = transformAt(root, path);
+  return (area.copies ?? []).map((copy) => {
+    const transform = placed === undefined ? copy.transform : copy.transform === undefined ? placed : composeTransforms(placed, copy.transform);
+    const { transform: _, ...rest } = copy;
+    return { ...rest, ...(transform && { transform }) };
   });
 }
 

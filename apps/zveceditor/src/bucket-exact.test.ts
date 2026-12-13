@@ -47,13 +47,30 @@ function drawn(shapes: readonly Shape[], scale = 1, fringe = 0): Raster {
   return { width: size, height: size, data, scale };
 }
 
+/** The shapes drawn in black on white, a pixel a screen pixel, smoothed: each pixel as grey as the part of it covered. */
+function smoothed(shapes: readonly Shape[]): Raster {
+  const data = new Uint8ClampedArray(SIZE * SIZE * 4).fill(255);
+  for (let y = 0; y < SIZE; y++) {
+    for (let x = 0; x < SIZE; x++) {
+      let covered = 0;
+      for (let k = 0; k < 16; k++) {
+        const q = { x: x + ((k % 4) + 0.5) / 4, y: y + (Math.floor(k / 4) + 0.5) / 4 };
+        if (shapes.some((each) => inInk(each, q))) covered += 1;
+      }
+      const grey = Math.round(255 * (1 - covered / 16));
+      data.set([grey, grey, grey, 255], (y * SIZE + x) * 4);
+    }
+  }
+  return { width: SIZE, height: SIZE, data, scale: 1 };
+}
+
 /** The exact contours of the zone around `at`, gaps closed up to `gap` pixels, and its borders. */
 function exact(shapes: readonly Shape[], at: ScreenPoint, gap = 0, scale = 1, fringe = 0): { contours: ScreenPoint[][]; borders: ReadonlySet<number> } {
   const zone = bucketZone(drawn(shapes, scale, fringe), at, gap, 0.1);
   if (zone === null) throw new Error("no zone");
   const found = exactZone(zone, shapes);
   if (found.contours === null) throw new Error("not explained");
-  return found as { contours: ScreenPoint[][]; borders: ReadonlySet<number> };
+  return found as unknown as { contours: ScreenPoint[][]; borders: ReadonlySet<number> };
 }
 
 /** The points of a contour, rounded to a millionth, from its smallest, the way it goes. */
@@ -207,9 +224,9 @@ describe("the exact zone of the bucket", () => {
     const shapes = [line(square)];
     const zone = bucketZone(drawn(shapes), { x: 40, y: 40 }, 0, 0.1) as NonNullable<ReturnType<typeof bucketZone>>;
     // nothing drawn where the pixels are
-    expect(exactZone(zone, [])).toEqual({ contours: null, borders: new Set() });
+    expect(exactZone(zone, [])).toEqual({ contours: null, holding: new Set(), borders: new Set() });
     // the shape elsewhere: its middle line would cut into the zone
-    expect(exactZone(zone, [line(square.map(([x, y]) => [x + 6, y] as const))])).toEqual({ contours: null, borders: new Set([0]) });
+    expect(exactZone(zone, [line(square.map(([x, y]) => [x + 6, y] as const))])).toEqual({ contours: null, holding: new Set(), borders: new Set([0]) });
     // a shape that is not drawn does not count
     expect(exactZone(zone, [{ ...line(square), drawn: false }]).contours).toBeNull();
   });
@@ -312,4 +329,30 @@ describe("the inside of an area that takes ink away", () => {
     expect(shapeAt(shapes, { x: 40, y: 42 })).toBe(0);
     expect(shapeAt(shapes, { x: 40, y: 20 })).toBeNull();
   });
+});
+
+describe("the exact zone of the bucket in a thick ink", () => {
+  const star = (): Shape => line(Array.from({ length: 21 }, (_, k) => { const t = (Math.PI * k) / 10; const r = k % 2 ? 12 : 36; return [40 + r * Math.cos(t), 40 + r * Math.sin(t)] as const; }), 6.6);
+  const scrawl = (): Shape => line(Array.from({ length: 40 }, (_, k) => [8 + 1.6 * k + 9 * Math.sin(k * 0.9), 40 + 12 * Math.cos(k * 1.3)] as const), 4.2);
+  const zigzag = (): Shape => line([[8, 12], [18, 68], [28, 12], [38, 68], [48, 12], [58, 68], [68, 12]], 7.8);
+
+  for (const [name, shape] of [["a star", star()], ["a stroke crossing itself", scrawl()], ["a zigzag", zigzag()]] as const) {
+    it(`goes round all the ink of ${name} clicked in it, never into it, smoothed`, () => {
+      const at = shape.line[0] as ScreenPoint;
+      const zone = bucketZone(smoothed([shape]), at, 4, 0.1) as NonNullable<ReturnType<typeof bucketZone>>;
+      const found = exactZone(zone, [shape], 0);
+      expect(found.holding).toEqual(new Set([0]));
+      const contours = found.contours as readonly (readonly ScreenPoint[])[];
+      expect(contours).not.toBeNull();
+      let [inside, missed] = [0, 0];
+      for (const contour of contours) {
+        for (let i = 0; i < contour.length; i++) {
+          const [a, b] = [contour[i] as ScreenPoint, contour[(i + 1) % contour.length] as ScreenPoint];
+          for (let t = 0; t < 1; t += 0.1) if (inInk(shape, { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })) inside += 1;
+        }
+      }
+      for (let y = 0; y < SIZE; y += 0.25) for (let x = 0; x < SIZE; x += 0.25) if (inInk(shape, { x, y }) && !inPolygons(contours, { x, y })) missed += 1;
+      expect([inside, missed]).toEqual([0, 0]);
+    });
+  }
 });

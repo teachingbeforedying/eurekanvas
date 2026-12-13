@@ -40,6 +40,11 @@ export interface Shape {
 export interface ExactZone {
   readonly contours: readonly (readonly ScreenPoint[])[] | null;
   readonly borders: ReadonlySet<number>;
+  /**
+   * The borders that hold the zone in their ink: it is the ink of one of them, and its contours go round it a little
+   * outside, so its copies of their ink add (see `InkCopy`). Clicked in a thick ink: that ink.
+   */
+  readonly holding: ReadonlySet<number>;
 }
 
 /** A line along which the contour may go: the middle of the line of a shape, or the edge of a polygon of its inside. */
@@ -53,8 +58,22 @@ interface Edge {
   readonly arcs: readonly number[];
 }
 
-/** What a point of the contour on the pixels runs along. */
-type Label = { readonly kind: "edge"; readonly edge: number } | { readonly kind: "screen" } | { readonly kind: "free" };
+/**
+ * What a point of the contour on the pixels runs along: an edge, the screen, nothing that explains it, or the page
+ * (or something else) just outside the ink of a shape that holds the zone (`out`): the contour then goes a little
+ * outside the pixels, and the ink of that shape gives the edge of the zone.
+ */
+type Label =
+  | { readonly kind: "edge"; readonly edge: number }
+  | { readonly kind: "out"; readonly shape: number }
+  | { readonly kind: "screen" }
+  | { readonly kind: "free" };
+
+/** How far outside the pixels the contour goes along the ink that holds the zone, in screen pixels. */
+const OUT_PIXELS = 2;
+
+/** How many points at most, at the tip of a notch, nothing explains: as many as the pixels of a few pixels around. */
+const NOTCH_POINTS = 8;
 
 /** A piece of the exact contour: along an edge, from a position on it to another (`segment index + fraction`). */
 interface Piece {
@@ -215,11 +234,12 @@ function boxOf(shape: Shape): { x0: number; y0: number; x1: number; y1: number }
 }
 
 /**
- * The exact zone of a zone found on the pixels, from the shapes drawn (in drawing order, the last on top): `null` when
+ * The exact zone of a zone found on the pixels, from the shapes drawn (in drawing order, the last on top), `source`
+ * being the one that gives it its colour, on top at the click (`null`: the page): `null` when
  * it does not match the pixels (a piece of contour that no shape explains, an edge that leaves the zone or cuts into
  * it), so that the zone on the pixels is kept.
  */
-export function exactZone(zone: BucketZone, shapes: readonly Shape[]): ExactZone {
+export function exactZone(zone: BucketZone, shapes: readonly Shape[], source: number | null = null): ExactZone {
   const { width, height, scale } = zone;
   const { edges, ofShape } = edgesOf(shapes);
   // the edge of the screen, an edge like the others, of no shape
@@ -235,54 +255,70 @@ export function exactZone(zone: BucketZone, shapes: readonly Shape[]): ExactZone
     if (shape.line.length > 0 && inLine(shape.line, shape.radii, q)) return "line";
     return inInside(shape, q) ? "fill" : null;
   };
+  // the polygon of the inside of a shape whose edge is the closest to `q`
+  const polygonNear = (s: number, q: ScreenPoint): number => {
+    const polygons = (ofShape[s] as number[]).filter((e) => (edges[e] as Edge).radii.length === 0);
+    let [best, bestDistance] = [polygons[0] as number, Infinity];
+    for (const e of polygons) {
+      const d = distance(pointAt(edges[e] as Edge, positionOf(edges[e] as Edge, q)), q);
+      if (d < bestDistance) [best, bestDistance] = [e, d];
+    }
+    return best;
+  };
   // the edge along which the contour goes, seen at `q` outside the zone, `inner` being just inside it: of the shape
-  // drawn on top at `q`, unless it is also on top at `inner`, where it has the colour of the zone (a smoothed edge,
-  // an area painted already); `null` when nothing is there
-  const ownerAt = (q: ScreenPoint, inner: ScreenPoint): number | "same" | null => {
+  // drawn on top at `q`, unless it is also on top at `inner`, where it has the colour of the zone (a smoothed edge, an
+  // area painted already): `same`. But the shape that gives the zone its colour (`source`) borders it by its own edge
+  // between the two: its line around its inside, the edge of its inside where nothing of it is outside, or, from
+  // inside its ink, the outside of that ink (`out`). `null` when nothing is there.
+  const ownerAt = (q: ScreenPoint, inner: ScreenPoint): number | { readonly out: number } | "same" | null => {
     for (let s = shapes.length - 1; s >= 0; s--) {
-      const part = covering(s, q);
-      if (part === null) {
-        if (covering(s, inner) !== null) return "same"; // on top inside, under nothing outside: not what makes the edge
-        continue;
-      }
-      if (covering(s, inner) !== null) return "same";
+      const [outside, inside] = [covering(s, q), covering(s, inner)];
+      if (outside === null && inside === null) continue;
       const own = ofShape[s] as number[];
-      if (part === "line") return own[0] as number;
-      // the polygon of the inside whose edge is the closest
-      const polygons = own.filter((e) => (edges[e] as Edge).radii.length === 0);
-      let [best, bestDistance] = [polygons[0] as number, Infinity];
-      for (const e of polygons) {
-        const d = distance(pointAt(edges[e] as Edge, positionOf(edges[e] as Edge, q)), q);
-        if (d < bestDistance) [best, bestDistance] = [e, d];
-      }
-      return best;
+      if (inside === null) return outside === "line" ? (own[0] as number) : polygonNear(s, q);
+      if (inside === outside || s !== source) return "same";
+      if (inside === "line") return { out: s };
+      return outside === "line" ? (own[0] as number) : polygonNear(s, q);
     }
     return null;
   };
 
+  // whether a point is in the ink of a shape, or less than half a pixel from it
+  const nearInk = (s: number, q: ScreenPoint): boolean => {
+    const shape = shapes[s] as Shape;
+    return shape.line.length > 0 && inLine(shape.line, shape.radii.map((r) => r + 0.5), q);
+  };
   const borders = new Set<number>();
+  const holding = new Set<number>();
   const contours: ScreenPoint[][] = [];
   let explained = true;
   for (const loop of traceContours(width, height, zone.mask)) {
     const n = loop.length;
     const points = loop.map((p) => ({ x: p.x * scale, y: p.y * scale }));
+    // each point moved outwards by `OUT_PIXELS`
+    const outwards: ScreenPoint[] = [];
     const labels: Label[] = loop.map((p, i) => {
-      if (p.x === 0 || p.y === 0 || p.x === width || p.y === height) return { kind: "screen" };
       // outwards: on the left of the way the contour goes (the zone is on its right)
       const [before, after] = [loop[(i + n - 1) % n] as ScreenPoint, loop[(i + 1) % n] as ScreenPoint];
       const [tx, ty] = [after.x - before.x, after.y - before.y];
       const length = Math.hypot(tx, ty) || 1;
       const [nx, ny] = [ty / length, -tx / length];
+      outwards.push({ x: p.x * scale + nx * OUT_PIXELS, y: p.y * scale + ny * OUT_PIXELS });
+      if (p.x === 0 || p.y === 0 || p.x === width || p.y === height) return { kind: "screen" };
       // as far as the zone may have stopped from the borders, closing the gaps
       const inner = { x: (p.x - nx * 0.5) * scale, y: (p.y - ny * 0.5) * scale };
       for (let by = 0.5; by <= zone.reach + 3; by += 0.5) {
         const edge = ownerAt({ x: (p.x + nx * by) * scale, y: (p.y + ny * by) * scale }, inner);
         if (typeof edge === "number") return { kind: "edge", edge };
+        if (edge !== null && edge !== "same") return { kind: "out", shape: edge.out };
       }
       return { kind: "free" };
     });
-    for (const label of labels) if (label.kind === "edge") borders.add((edges[label.edge] as Edge).shape);
-    const contour = explained ? exactLoop(points, labels, edges, screen) : null;
+    for (const label of labels) {
+      if (label.kind === "edge") borders.add((edges[label.edge] as Edge).shape);
+      if (label.kind === "out") [borders, holding].forEach((set) => set.add(label.shape));
+    }
+    const contour = explained ? exactLoop(points, labels, edges, screen, outwards, nearInk) : null;
     if (contour === null) {
       explained = false;
       continue;
@@ -290,13 +326,25 @@ export function exactZone(zone: BucketZone, shapes: readonly Shape[]): ExactZone
     const clean = cleaned(contour);
     if (clean.length >= 3 && Math.abs(signedArea(clean)) > 1e-3) contours.push(clean);
   }
-  return { contours: explained && matches(zone, contours) ? contours : null, borders };
+  return { contours: explained && matches(zone, contours) ? contours : null, borders, holding };
 }
 
-const sameLabel = (a: Label, b: Label): boolean => a.kind === b.kind && (a.kind !== "edge" || a.edge === (b as typeof a).edge);
+const sameLabel = (a: Label, b: Label): boolean =>
+  a.kind === b.kind && (a.kind !== "edge" || a.edge === (b as typeof a).edge) && (a.kind !== "out" || a.shape === (b as typeof a).shape);
 
-/** The exact contour of one contour on the pixels, its points labelled; `null` when it cannot be made. */
-function exactLoop(points: readonly ScreenPoint[], labels: readonly Label[], edges: readonly Edge[], screen: number): ScreenPoint[] | null {
+/**
+ * The exact contour of one contour on the pixels, its points labelled; `null` when it cannot be made. Along the ink
+ * that holds the zone (`out`), it goes through the points moved outwards (`outwards`) that are not near that ink
+ * (`nearInk`), on edges of their own, added to `edges`.
+ */
+function exactLoop(
+  points: readonly ScreenPoint[],
+  labels: readonly Label[],
+  edges: Edge[],
+  screen: number,
+  outwards: readonly ScreenPoint[],
+  nearInk: (shape: number, q: ScreenPoint) => boolean,
+): ScreenPoint[] | null {
   const n = points.length;
   // a few pixels of one thing between two pixels of another: noise of the drawing, they go with what is around them
   const smoothed = [...labels];
@@ -304,19 +352,30 @@ function exactLoop(points: readonly ScreenPoint[], labels: readonly Label[], edg
     const [before, here, after] = [smoothed[(i + n - 1) % n] as Label, smoothed[i] as Label, labels[(i + 1) % n] as Label];
     if (!sameLabel(before, here) && sameLabel(before, after) && before.kind === "edge" && here.kind !== "screen") smoothed[i] = before;
   }
+  // at the tip of a narrow notch of the page in the ink that holds the zone, the ink across is too close to tell the
+  // edge: a few points that nothing explains between two points along the outside of the same ink go along it too
+  for (let i = 0; i < n; i++) {
+    const before = smoothed[(i + n - 1) % n] as Label;
+    if (before.kind !== "out" || (smoothed[i] as Label).kind !== "free") continue;
+    let k = i;
+    while (k - i < NOTCH_POINTS && (smoothed[k % n] as Label).kind === "free") k += 1;
+    if (sameLabel(smoothed[k % n] as Label, before)) for (let j = i; j < k; j++) smoothed[j % n] = before;
+  }
   // along the screen: along its edge
   for (let i = 0; i < n; i++) if ((smoothed[i] as Label).kind === "screen") smoothed[i] = { kind: "edge", edge: screen };
   // the runs of points of one label; the loop is cut where the label changes
   const change = smoothed.findIndex((label, i) => !sameLabel(label, smoothed[(i + n - 1) % n] as Label));
-  const runs: { label: Label; points: ScreenPoint[] }[] = [];
+  const runs: { label: Label; points: ScreenPoint[]; outwards: ScreenPoint[] }[] = [];
   // the whole contour along one thing: from anywhere
   const start = Math.max(0, change);
   for (let k = 0; k < n; k++) {
     const i = (start + k) % n;
     const label = smoothed[i] as Label;
     const last = runs[runs.length - 1];
-    if (last !== undefined && sameLabel(last.label, label)) last.points.push(points[i] as ScreenPoint);
-    else runs.push({ label, points: [points[i] as ScreenPoint] });
+    if (last !== undefined && sameLabel(last.label, label)) {
+      last.points.push(points[i] as ScreenPoint);
+      last.outwards.push(outwards[i] as ScreenPoint);
+    } else runs.push({ label, points: [points[i] as ScreenPoint], outwards: [outwards[i] as ScreenPoint] });
   }
 
   // the pieces along the edges (none along a gap closed: the contour comes across), cut where a run jumps from a part
@@ -324,6 +383,25 @@ function exactLoop(points: readonly ScreenPoint[], labels: readonly Label[], edg
   // goes there and back: a spike, taken out at the end.
   const parts: Piece[] = [];
   for (const run of runs) {
+    if (run.label.kind === "out") {
+      // along the outside of the ink that holds the zone: through its points moved outwards, but those moved into it (at
+      // the tip of a notch of the page, moved towards its end)
+      const closed = runs.length === 1;
+      const { shape } = run.label;
+      const kept = run.points.map((_, k) => k).filter((k) => !nearInk(shape, run.outwards[k] as ScreenPoint));
+      // all of them: a hole of the page in that ink too small to go round 2 pixels outside it. The zone goes over
+      // it, and paints only that ink: nothing there.
+      if (kept.length === 0) {
+        if (closed) return [];
+        continue;
+      }
+      // (where the line folds on itself, in a narrow notch of the page, a loop of it is page: the area paints only ink)
+      const points = kept.map((k) => run.outwards[k] as ScreenPoint);
+      const line = closed ? [...points, points[0] as ScreenPoint] : points.length === 1 ? [points[0] as ScreenPoint, points[0] as ScreenPoint] : points;
+      edges.push({ shape: run.label.shape, points: line, radii: [], closed, arcs: arcsOf(line) });
+      parts.push({ edge: edges.length - 1, from: 0, travel: line.length - 1 });
+      continue;
+    }
     if (run.label.kind !== "edge") continue;
     const edge = edges[run.label.edge] as Edge;
     const at = run.points.map((p) => positionOf(edge, p));
