@@ -58,54 +58,129 @@ export function bucketZone(raster: Raster, at: ScreenPoint, gap: number, colour:
   const { width, height, data, scale } = raster;
   const [sx, sy] = [Math.floor(at.x / scale), Math.floor(at.y / scale)];
   if (!(sx >= 0 && sy >= 0 && sx < width && sy < height)) return null;
+  const seed = sy * width + sx;
+  const reference = [0, 1, 2, 3].map((c) => data[seed * 4 + c] as number);
+  return tileZone(raster, [seed], reference, gap, colour, { x0: 0, y0: 0, x1: width, y1: height }, null).zone;
+}
+
+/** A rectangle of the pixels of a raster: from `(x0, y0)` included to `(x1, y1)` excluded. */
+export interface PixelRect {
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+}
+
+/** A zone found in a part of a raster, for a zone that goes on beyond it (see `tileZone`). */
+export interface TileZone {
+  /** The zone in the core of the raster, as a zone of a raster of the size of the core. */
+  readonly zone: BucketZone;
+  /** Whether it closes the gaps: decided at its first seed, then the same for all its parts. */
+  readonly closing: boolean;
+  /** The pixels of the raster just outside the core (one pixel away) where the zone goes on, as indices. */
+  readonly beyond: readonly number[];
+  /** The pixels of the raster on the edge of the core that it reaches from its seeds, as indices. */
+  readonly rim: readonly number[];
+}
+
+/**
+ * The zone as `bucketZone` finds it, but from several pixels (`seeds`, indices in the raster), of the colour
+ * `reference` (its 4 channels), and cut to the `core` of the raster: around it, the raster is a margin where the zone is
+ * found too, as the neighbours of the core see it, so that they close the gaps in the same way. It closes the gaps or
+ * not as `closing` says (`null`: as `bucketZone`, unless its first seed is too close to a border); a seed it cannot
+ * start from (a border, or too close to one when it closes the gaps) is left out.
+ */
+export function tileZone(
+  raster: Raster,
+  seeds: readonly number[],
+  reference: readonly number[],
+  gap: number,
+  colour: number,
+  core: PixelRect,
+  closing: boolean | null,
+): TileZone {
+  const { width, height, data, scale } = raster;
   const size = width * height;
   const limit = Math.round(Math.max(0, Math.min(1, colour)) * 255);
-  const seed = (sy * width + sx) * 4;
   const border = new Uint8Array(size);
   for (let i = 0; i < size; i++) {
     const at4 = i * 4;
     for (let c = 0; c < 4; c++) {
-      if (Math.abs((data[at4 + c] as number) - (data[seed + c] as number)) > limit) {
+      if (Math.abs((data[at4 + c] as number) - (reference[c] as number)) > limit) {
         border[i] = 1;
         break;
       }
     }
   }
-  const start = sy * width + sx;
+  const inside = seeds.filter((i) => i >= 0 && i < size);
   // a gap of `g` pixels between borders has its middle pixel at (g + 1) / 2 from them
   const reach = (Math.max(0, gap) / scale + 1) / 2;
   let mask: Uint8Array;
-  if (reach < 1) {
-    mask = flood(width, height, start, border);
+  let flooded: Uint8Array;
+  let closes = closing ?? reach >= 1;
+  if (reach < 1) closes = false;
+  if (!closes) {
+    flooded = flood(width, height, inside, border);
+    mask = flooded;
   } else {
     const distances = squaredDistances(width, height, border);
     const blocked = new Uint8Array(size);
     for (let i = 0; i < size; i++) if ((distances[i] as number) <= reach * reach) blocked[i] = 1;
-    if (blocked[start] === 1) {
+    if (closing === null && inside.length > 0 && blocked[inside[0] as number] === 1) {
       // too close to a border for the gaps to be closed around it
-      mask = flood(width, height, start, border);
+      closes = false;
+      flooded = flood(width, height, inside, border);
+      mask = flooded;
     } else {
-      mask = flood(width, height, start, blocked);
+      flooded = flood(width, height, inside, blocked);
+      mask = flooded.slice();
       growInto(width, height, mask, border, blocked, Math.ceil(reach));
     }
   }
+  const { x0, y0, x1, y1 } = core;
+  const [w, h] = [x1 - x0, y1 - y0];
+  const whole = x0 === 0 && y0 === 0 && w === width && h === height;
+  const [cropped, croppedBorder] = whole ? [mask, border] : [new Uint8Array(w * h), new Uint8Array(w * h)];
+  if (!whole) {
+    for (let y = 0; y < h; y++) {
+      cropped.set(mask.subarray((y0 + y) * width + x0, (y0 + y) * width + x1), y * w);
+      croppedBorder.set(border.subarray((y0 + y) * width + x0, (y0 + y) * width + x1), y * w);
+    }
+  }
   let cut = false;
-  for (let x = 0; x < width && !cut; x++) cut = mask[x] === 1 || mask[(height - 1) * width + x] === 1;
-  for (let y = 0; y < height && !cut; y++) cut = mask[y * width] === 1 || mask[y * width + width - 1] === 1;
-  const contours = traceContours(width, height, mask)
+  for (let x = 0; x < w && !cut; x++) cut = cropped[x] === 1 || cropped[(h - 1) * w + x] === 1;
+  for (let y = 0; y < h && !cut; y++) cut = cropped[y * w] === 1 || cropped[y * w + w - 1] === 1;
+  const contours = traceContours(w, h, cropped)
     .map((loop) => simplified(loop, SMOOTHING_PIXELS / scale).map((p) => ({ x: p.x * scale, y: p.y * scale })))
     .filter((loop) => loop.length >= 3);
-  return { width, height, scale, mask, border, reach, contours, cut };
+  // the ring one pixel outside the core, where the zone goes on to the neighbours of the core
+  const beyond: number[] = [];
+  const ring = (x: number, y: number): void => {
+    if (x >= 0 && y >= 0 && x < width && y < height && flooded[y * width + x] === 1) beyond.push(y * width + x);
+  };
+  if (!whole) {
+    for (let x = x0 - 1; x <= x1; x++) [ring(x, y0 - 1), ring(x, y1)];
+    for (let y = y0; y < y1; y++) [ring(x0 - 1, y), ring(x1, y)];
+  }
+  const rim = new Set<number>();
+  const onRim = (x: number, y: number): void => {
+    if (flooded[y * width + x] === 1) rim.add(y * width + x);
+  };
+  for (let x = x0; x < x1; x++) [onRim(x, y0), onRim(x, y1 - 1)];
+  for (let y = y0; y < y1; y++) [onRim(x0, y), onRim(x1 - 1, y)];
+  return { zone: { width: w, height: h, scale, mask: cropped, border: croppedBorder, reach, contours, cut }, closing: closes, beyond, rim: [...rim] };
 }
 
-/** The pixels reached from `start`, from side to side, without going through a `wall`. */
-function flood(width: number, height: number, start: number, wall: Uint8Array): Uint8Array {
+/** The pixels reached from those of `starts`, from side to side, without going through a `wall`. */
+function flood(width: number, height: number, starts: readonly number[], wall: Uint8Array): Uint8Array {
   const mask = new Uint8Array(width * height);
-  if (wall[start] === 1) return mask;
   const queue = new Int32Array(width * height);
   let [head, tail] = [0, 0];
-  queue[tail++] = start;
-  mask[start] = 1;
+  for (const start of starts) {
+    if (wall[start] === 1 || mask[start] === 1) continue;
+    queue[tail++] = start;
+    mask[start] = 1;
+  }
   while (head < tail) {
     const i = queue[head++] as number;
     const [x, y] = [i % width, (i - (i % width)) / width];

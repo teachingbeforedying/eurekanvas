@@ -46,6 +46,7 @@ import {
   itemBounds,
   itemFrame,
   itemStrokes,
+  boundsOf,
   itemsAt,
   itemsInRectangle,
   log2Scale,
@@ -89,6 +90,8 @@ import { Rope } from "./rope";
 import { BUCKET_COLOUR_STEP, BUCKET_DEFAULT_COLOUR, BUCKET_DEFAULT_GAP, BUCKET_MAX_GAP, type BucketZone, type Raster, bucketZone, inZone } from "./bucket";
 import { type Shape, exactZone, inkRuns, polygonsWithin, shapeAt, within } from "./bucket-exact";
 import { type BucketPlace, areaCopies, bucketPlace, detailHoles, inkCopies, placedInkCopies, shapeOf } from "./bucket-shapes";
+import { Growth, coreOf, tileGrid, tileOrigin } from "./bucket-growth";
+import type { TileJob, TileResult } from "./bucket-tile";
 
 type BrushPreview = NonNullable<Scene["brush"]>;
 type Swatch = NonNullable<Scene["swatch"]>;
@@ -127,6 +130,11 @@ export type FillReport =
       readonly exact: boolean;
       /** With the bucket with holes: how many details it avoids, and how many points of them it copied. */
       readonly holes?: { readonly details: number; readonly points: number };
+      /**
+       * Once it grew beyond the screen: over how many tiles (each as large as the screen), how many of them along the
+       * pixels, whether it reached out of the drawing, and whether it was stopped before the end.
+       */
+      readonly grown?: { readonly tiles: number; readonly pixelTiles: number; readonly beyond: boolean; readonly stopped: boolean };
     }
   | { readonly kind: "transparent" }
   | { readonly kind: "notClosed"; readonly gap: number }
@@ -174,6 +182,133 @@ interface BucketPlan {
   readonly copies: readonly InkCopy[];
   /** With the bucket with holes: its holes at the inside of its details, placed where they are, and as they are seen. */
   readonly holes: { readonly contours: readonly PlacedContour[]; readonly seen: readonly (readonly ScreenPoint[])[]; readonly details: number; readonly points: number } | null;
+}
+
+/** A zone of the bucket growing beyond the screen (see `Editor.growthJob`). */
+interface BucketGrowth {
+  /** Which one it is, for the tiles still being found when it ended. */
+  readonly id: number;
+  readonly state: Growth;
+  /** The view of the click, the drawing without the area, and what the tiles are drawn from. */
+  readonly camera: Camera;
+  readonly viewport: Viewport;
+  readonly background: string;
+  readonly base: readonly Item[];
+  readonly sections: readonly PlacedSection[];
+  readonly strokes: readonly Stroke[];
+  /** The colour of the zone, its tolerances, and whether it closes the gaps (known from its first tile). */
+  readonly reference: readonly number[];
+  readonly gap: number;
+  readonly colour: number;
+  closing: boolean | null;
+  readonly holed: boolean;
+  readonly ink: Ink;
+  /** Where what gives the zone its colour is in the drawing (`null`: the page). */
+  readonly source: string | null;
+  /** The drawing as the growth last left it: changed by anything else, it stops. */
+  items: readonly Item[];
+  /** A tile is being found. */
+  running: boolean;
+  /** The area is made from the tiles (rather than the screen). */
+  shown: boolean;
+}
+
+/** A place in the drawing (`[top-level index, ...path]`) as a key. */
+const keyOfPlace = (place: readonly number[]): string => place.join("/");
+
+/** The strokes and areas of a drawing as a view shows them, in drawing order, and their places in it. */
+function shapesOf(items: readonly Item[], camera: Camera, viewport: Viewport): { readonly shapes: Shape[]; readonly places: number[][] } {
+  const [shapes, places]: [Shape[], number[][]] = [[], []];
+  items.forEach((root, index) => {
+    const placed = placedSections(root);
+    for (const at of strokesIn(root)) {
+      shapes.push(shapeOf(leafAt(root, at.path), placed.slice(at.start, at.end), camera, viewport));
+      places.push([index, ...at.path]);
+    }
+  });
+  return { shapes, places };
+}
+
+/**
+ * What an area of the bucket is made of, in the drawing `items`, with contours `contours` on the screen: its place,
+ * the copies of the ink of its borders (adding for those that hold it), and, with holes (`holed`), the holes of its
+ * details.
+ */
+function areaPlan(
+  items: readonly Item[],
+  shapes: readonly Shape[],
+  places: readonly (readonly number[])[],
+  contours: readonly (readonly ScreenPoint[])[],
+  found: { readonly borders: ReadonlySet<number>; readonly holding: ReadonlySet<number> },
+  details: readonly number[],
+  source: number | null,
+  holed: boolean,
+): { readonly place: BucketPlace; readonly copies: InkCopy[]; readonly holes: BucketPlan["holes"] } {
+  const place = bucketPlace(places, source, details);
+  const copies = [...found.borders]
+    .sort((a, b) => a - b)
+    .flatMap((b) => {
+      const runs = inkRuns(shapes[b] as Shape, contours);
+      const [index, ...path] = places[b] as readonly number[];
+      return runs.length === 0 ? [] : inkCopies(items[index as number] as Item, path, runs, found.holding.has(b));
+    });
+  // along the contours of an area, it holds the ink it holds, and takes away the ink it takes away
+  if (source !== null && found.borders.has(source)) {
+    const [index, ...path] = places[source] as readonly number[];
+    copies.push(...areaCopies(items[index as number] as Item, path));
+  }
+  // with holes: each detail takes its ink away, and its inside when all of it is in the zone
+  let holes: BucketPlan["holes"] = null;
+  if (holed) {
+    const [contoursOf, seen]: [PlacedContour[], (readonly ScreenPoint[])[]] = [[], []];
+    let points = 0;
+    for (const d of details) {
+      const shape = shapes[d] as Shape;
+      const inside = polygonsWithin(shape.fill, contours);
+      const [index, ...path] = places[d] as readonly number[];
+      const made = detailHoles(items[index as number] as Item, path, inside);
+      copies.push(...made.copies);
+      contoursOf.push(...made.contours);
+      if (made.contours.length > 0) seen.push(...shape.fill);
+      points += made.points;
+    }
+    holes = { contours: contoursOf, seen, details: details.length, points };
+  }
+  return { place, copies, holes };
+}
+
+/** An area of the bucket, its contours seen by `camera`: anchored at its center, at its level (as `worldOffset`). */
+function bucketArea(
+  camera: Camera,
+  viewport: Viewport,
+  contours: readonly (readonly ScreenPoint[])[],
+  holes: BucketPlan["holes"],
+  copies: readonly InkCopy[],
+  ink: Ink,
+): Area {
+  const { center, zLevel, factor, angle, mirror } = camera;
+  const turn = turnOf(angle);
+  const [mx, my] = [viewport.width / 2, viewport.height / 2];
+  // as `worldOffset`, in local units of the level of the view, from its middle
+  const local = ({ x, y }: ScreenPoint): { x: number; y: number } => {
+    const back = unturned(turn, (x - mx) / factor, (y - my) / factor);
+    return { x: back.x, y: mirror ? -back.y : back.y };
+  };
+  return {
+    anchor: center,
+    zLevel,
+    contours: [...contours.map((loop) => loop.map(local)), ...(holes?.contours ?? [])],
+    fill: ink,
+    ...(copies.length > 0 && { copies }),
+  };
+}
+
+/** The drawing `items` with `area` put at `place`. */
+function withArea(items: readonly Item[], place: BucketPlace, area: Area): Item[] {
+  if (place.root === null) return [...items.slice(0, place.at), area, ...items.slice(place.at)];
+  const before = items[place.root] as Item;
+  const root = insertedIn(before, place.path, place.at, [area]);
+  return items.map((item) => (item === before ? root : item));
 }
 
 /** The area inside a polygon of path commands (its lines only), in square pixels. */
@@ -527,6 +662,9 @@ export class Editor {
   private _fillTool: FillTool = "stroke";
   /** What the last fill did, until it is taken. */
   private fillReport: FillReport | null = null;
+  /** The zone of the bucket growing beyond the screen, tile after tile, if any (see `growthJob`). */
+  private growth: BucketGrowth | null = null;
+  private growths = 0;
   private pixelSource: PixelSource | null = null;
   /** The pixels of the screen, as long as what they show is the same. */
   private raster: { readonly items: readonly Item[]; readonly camera: Camera; readonly viewport: Viewport; readonly background: string; readonly raster: Raster } | null = null;
@@ -825,14 +963,7 @@ export class Editor {
     const [items, camera, viewport] = [this.finished, this._camera, this._viewport];
     const known = this.bucketShapes;
     if (known !== null && known.items === items && known.camera === camera && known.viewport === viewport) return known;
-    const [shapes, places]: [Shape[], number[][]] = [[], []];
-    items.forEach((root, index) => {
-      const placed = placedSections(root);
-      for (const at of strokesIn(root)) {
-        shapes.push(shapeOf(leafAt(root, at.path), placed.slice(at.start, at.end), camera, viewport));
-        places.push([index, ...at.path]);
-      }
-    });
+    const { shapes, places } = shapesOf(items, camera, viewport);
     this.bucketShapes = { items, camera, viewport, shapes, places };
     return this.bucketShapes;
   }
@@ -852,36 +983,7 @@ export class Editor {
     const found = exactZone(zone, shapes, source);
     const contours = found.contours ?? zone.contours;
     const details = shapes.flatMap((shape, i) => (i > (source ?? -1) && !found.borders.has(i) && within(shape, contours) ? [i] : []));
-    const place = bucketPlace(places, source, details);
-    const copies = [...found.borders]
-      .sort((a, b) => a - b)
-      .flatMap((b) => {
-        const runs = inkRuns(shapes[b] as Shape, contours);
-        const [index, ...path] = places[b] as readonly number[];
-        return runs.length === 0 ? [] : inkCopies(this.finished[index as number] as Item, path, runs, found.holding.has(b));
-      });
-    // along the contours of an area, it holds the ink it holds, and takes away the ink it takes away
-    if (source !== null && found.borders.has(source)) {
-      const [index, ...path] = places[source] as readonly number[];
-      copies.push(...areaCopies(this.finished[index as number] as Item, path));
-    }
-    // with holes: each detail takes its ink away, and its inside when all of it is in the zone
-    let holes: BucketPlan["holes"] = null;
-    if (holed) {
-      const [contoursOf, seen]: [PlacedContour[], (readonly ScreenPoint[])[]] = [[], []];
-      let points = 0;
-      for (const d of details) {
-        const shape = shapes[d] as Shape;
-        const inside = polygonsWithin(shape.fill, contours);
-        const [index, ...path] = places[d] as readonly number[];
-        const made = detailHoles(this.finished[index as number] as Item, path, inside);
-        copies.push(...made.copies);
-        contoursOf.push(...made.contours);
-        if (made.contours.length > 0) seen.push(...shape.fill);
-        points += made.points;
-      }
-      holes = { contours: contoursOf, seen, details: details.length, points };
-    }
+    const { place, copies, holes } = areaPlan(this.finished, shapes, places, contours, found, details, source, holed);
     this.bucketPlanned = { zone, contours, exact: found.contours !== null, place, copies, holes };
     return this.bucketPlanned;
   }
@@ -900,37 +1002,228 @@ export class Editor {
     if ((this.bucketPlanAt(p)?.contours.length ?? 0) === 0) return { kind: "nothing" };
     this.interruptHold();
     const { zone, contours, exact, place, copies, holes } = this.bucketPlanAt(p) as BucketPlan; // the same zone, perhaps in a drawing with a new object
-    const { center, zLevel, factor, angle, mirror } = this._camera;
-    const turn = turnOf(angle);
-    const [mx, my] = [this._viewport.width / 2, this._viewport.height / 2];
-    // as `worldOffset`, in local units of the level of the view, from its middle
-    const local = ({ x, y }: ScreenPoint): { x: number; y: number } => {
-      const back = unturned(turn, (x - mx) / factor, (y - my) / factor);
-      return { x: back.x, y: mirror ? -back.y : back.y };
-    };
-    const area: Area = {
-      anchor: center,
-      zLevel,
-      contours: [...contours.map((loop) => loop.map(local)), ...(holes?.contours ?? [])],
-      fill: this._ink,
-      ...(copies.length > 0 && { copies }),
-    };
     const report: FillReport = { kind: "bucket", ink: this._ink, cut: zone.cut, exact, ...(holes && { holes: { details: holes.details, points: holes.points } }) };
-    if (place.root === null) {
-      this.commit([...this.finished.slice(0, place.at), area, ...this.finished.slice(place.at)]);
-      return report;
+    const [before, selected, part] = [this.finished, [...this._selection], this._part];
+    // the pixels the zone was found on, without it
+    const raster = this.screenRaster();
+    const shapes = this.shapesOnScreen();
+    const area = bucketArea(this._camera, this._viewport, contours, holes, copies, this._ink);
+    this.commit(withArea(before, place, area));
+    this.keepSelection(before, place, selected, part);
+    if (zone.cut && raster !== null) this.startGrowth(before, raster, shapes, p);
+    return report;
+  }
+
+  /**
+   * After the drawing `before` became the drawing with an area at `place` in it: the selection (`selected`) and the part
+   * of a group altered (`part`) as they were, where they are now.
+   */
+  private keepSelection(before: readonly Item[], place: BucketPlace, selected: readonly Item[], part: Part | null): void {
+    const after = this.finished;
+    if (before.length !== after.length) {
+      // a new object among the others: none of them changed
+      return;
     }
-    const before = this.finished[place.root] as Item;
-    const root = insertedIn(before, place.path, place.at, [area]);
-    const selected = this._selection.has(before) ? [...this._selection].map((item) => (item === before ? root : item)) : null;
-    const part = this._part;
-    this.commit(this.finished.map((item) => (item === before ? root : item)));
-    if (part !== null && part.root === before) {
+    const changed = new Map<Item, Item>();
+    before.forEach((item, k) => {
+      if (after[k] !== item) changed.set(item, after[k] as Item);
+    });
+    if (changed.size === 0) return;
+    const root = part === null ? undefined : changed.get(part.root);
+    if (part !== null && root !== undefined) {
       // the part after the area, in the same group, moves up by one
-      const inGroup = place.path.every((index, k) => part.path[k] === index) && part.path.length > place.path.length;
+      const inGroup = place.root !== null && place.path.every((index, k) => part.path[k] === index) && part.path.length > place.path.length;
       const shifted = inGroup && (part.path[place.path.length] as number) >= place.at;
-      this.selectPart(root, shifted ? part.path.map((index, k) => (k === place.path.length ? index + 1 : index)) : part.path, true);
-    } else if (selected !== null) this.select(selected, true);
+      const path = shifted ? part.path.map((index, k) => (k === place.path.length ? index + 1 : index)) : part.path;
+      if (place.root !== null && after[place.root] === root) this.selectPart(root, path, true);
+      else this.select([root], true);
+    } else if (selected.some((item) => changed.has(item))) {
+      this.select(selected.map((item) => changed.get(item) ?? item), true);
+    }
+  }
+
+  /** Whether the bucket is making a zone grow beyond the screen. */
+  get growing(): boolean {
+    return this.growth !== null;
+  }
+
+  /** How many tiles the growing zone has been found in so far; 0 without one. */
+  get grownTiles(): number {
+    return this.growth?.state.results.length ?? 0;
+  }
+
+  /**
+   * Starts growing the area just made by the bucket beyond the screen, from the pixel at `p` of the screen, in the
+   * drawing `base`, which it was not in yet, from the pixels and the shapes of the screen it was found on. Only in the drawing: out of its exact box, by a tile more, the zone is not
+   * looked for.
+   */
+  private startGrowth(
+    base: readonly Item[],
+    raster: Raster,
+    { shapes, places }: { readonly shapes: readonly Shape[]; readonly places: readonly (readonly number[])[] },
+    p: ScreenPoint,
+  ): void {
+    const camera = this._camera;
+    const viewport = this._viewport;
+    const grid = tileGrid(raster.width, raster.height, raster.scale);
+    const seed = Math.floor(p.y / raster.scale) * raster.width + Math.floor(p.x / raster.scale);
+    const reference = [0, 1, 2, 3].map((c) => raster.data[seed * 4 + c] as number);
+    const box = boundsOf(base);
+    let explorable: (i: number, j: number) => boolean = () => false;
+    if (box !== null) {
+      const corners = [
+        { x: box.minX, y: box.minY },
+        { x: box.maxX, y: box.minY },
+        { x: box.maxX, y: box.maxY },
+        { x: box.minX, y: box.maxY },
+      ].map((corner) => worldToScreen(camera, viewport, corner));
+      const [W, H] = [viewport.width, viewport.height];
+      const [x0, x1] = [Math.min(...corners.map((c) => c.x)) - W, Math.max(...corners.map((c) => c.x)) + W];
+      const [y0, y1] = [Math.min(...corners.map((c) => c.y)) - H, Math.max(...corners.map((c) => c.y)) + H];
+      const core = coreOf(grid);
+      explorable = (i, j) => {
+        const o = tileOrigin(grid, i, j);
+        const [cx0, cy0, cx1, cy1] = [o.x + core.x0 * grid.scale, o.y + core.y0 * grid.scale, o.x + core.x1 * grid.scale, o.y + core.y1 * grid.scale];
+        // a box too far for numbers (NaN) does not stop it
+        return !(cx1 < x0 || cx0 > x1 || cy1 < y0 || cy0 > y1);
+      };
+    }
+    const source = shapeAt(shapes, p);
+    this.growths += 1;
+    this.growth = {
+      id: this.growths,
+      state: new Growth(grid, seed, explorable),
+      camera,
+      viewport,
+      background: this._background,
+      base,
+      sections: base.flatMap(placedSections),
+      strokes: base.flatMap(itemStrokes),
+      reference,
+      gap: this._bucketGap,
+      colour: this._bucketColour,
+      closing: null,
+      holed: this._fillTool === "holes",
+      ink: this._ink,
+      source: source === null ? null : keyOfPlace(places[source] as readonly number[]),
+      items: this.finished,
+      running: false,
+      shown: false,
+    };
+  }
+
+  /**
+   * The next tile of the growing zone to find, with its pixels, drawn now by the pixel source: to be given to `growTile`
+   * (in a worker), and what it finds to `growthResult`. One at a time: `null` while one is being found, or when there
+   * is none left. The growth stops, keeping the area as it is, if the drawing was changed by something else, or if the
+   * pixels cannot be had.
+   */
+  growthJob(): TileJob | null {
+    const growth = this.growth;
+    if (growth === null || growth.running) return null;
+    if (this.finished !== growth.items) {
+      this.stopGrowth(false);
+      return null;
+    }
+    const next = growth.state.next();
+    if (next === null) return null;
+    const { grid } = growth.state;
+    const [i, j] = next.tile;
+    const origin = tileOrigin(grid, i, j);
+    const camera = pan(growth.camera, -origin.x, -origin.y);
+    const { viewport, sections, strokes, background } = growth;
+    const raster = this.pixelSource?.({ camera, viewport, sections, strokes, background }) ?? null;
+    if (raster === null || raster.width !== grid.width || raster.height !== grid.height) {
+      this.stopGrowth(true);
+      return null;
+    }
+    growth.running = true;
+    const { shapes, places } = shapesOf(growth.base, camera, viewport);
+    return {
+      growth: growth.id,
+      tile: next.tile,
+      raster,
+      seeds: next.seeds,
+      reference: growth.reference,
+      gap: growth.gap,
+      colour: growth.colour,
+      closing: growth.closing,
+      core: coreOf(grid),
+      origin,
+      shapes,
+      keys: places.map(keyOfPlace),
+      source: growth.source,
+    };
+  }
+
+  /**
+   * What a tile of the growing zone found: the area is made again from all its tiles, in the same place in the history
+   * (one action, from the click). Its report once it is fully grown, else `null`.
+   */
+  growthResult(result: TileResult): FillReport | null {
+    const growth = this.growth;
+    if (growth === null || result.growth !== growth.id) return null;
+    growth.running = false;
+    if (this.finished !== growth.items) {
+      this.stopGrowth(false);
+      return null;
+    }
+    growth.state.accept(result);
+    growth.closing ??= result.closing;
+    const done = !growth.state.growing;
+    // the area of the screen stays until the tiles around the click are found: their cores leave out the margins
+    if (done || growth.shown || this.aroundClickFound(growth)) {
+      growth.shown = true;
+      this.growArea(growth);
+    }
+    if (!done) return null;
+    return this.stopGrowth(false);
+  }
+
+  private aroundClickFound(growth: BucketGrowth): boolean {
+    const found = new Set(growth.state.results.map((r) => `${r.tile[0]},${r.tile[1]}`));
+    const waiting = growth.state.pending();
+    return found.has("0,0") && waiting.every(([i, j]) => Math.abs(i) > 1 || Math.abs(j) > 1);
+  }
+
+  /** The area made again from the tiles found so far, in place of the one there. */
+  private growArea(growth: BucketGrowth): void {
+    const contours = growth.state.contours();
+    if (contours.length === 0) return;
+    const { shapes, places } = shapesOf(growth.base, growth.camera, growth.viewport);
+    const indexOf = new Map(places.map((place, k) => [keyOfPlace(place), k]));
+    const indices = (keys: Iterable<string>): number[] => [...new Set([...keys].flatMap((key) => (indexOf.has(key) ? [indexOf.get(key) as number] : [])))].sort((a, b) => a - b);
+    const results = growth.state.results;
+    const borders = new Set(indices(results.flatMap((r) => r.borders)));
+    const holding = new Set(indices(results.flatMap((r) => r.holding)));
+    const details = indices(results.flatMap((r) => r.details)).filter((d) => !borders.has(d));
+    const source = growth.source === null ? null : (indexOf.get(growth.source) ?? null);
+    const { place, copies, holes } = areaPlan(growth.base, shapes, places, contours, { borders, holding }, details, source, growth.holed);
+    const area = bucketArea(growth.camera, growth.viewport, contours, holes, copies, growth.ink);
+    const [before, selected, part] = [this.finished, [...this._selection], this._part];
+    this.setItems(withArea(growth.base, place, area));
+    this.keepSelection(before, place, selected, part);
+    growth.items = this.finished;
+  }
+
+  /**
+   * Stops the growing zone, keeping its area as it is; its report (`stopped` if tiles were left), also kept for
+   * `takeFillReport`. With `keepReport` false, the report is only returned.
+   */
+  private stopGrowth(stopped: boolean): FillReport | null {
+    const growth = this.growth;
+    if (growth === null) return null;
+    this.growth = null;
+    if (this.finished !== growth.items) return null; // undone, or changed: nothing to tell
+    const results = growth.state.results;
+    const report: FillReport = {
+      kind: "bucket",
+      ink: growth.ink,
+      cut: growth.state.beyond || stopped,
+      exact: results.every((r) => r.exact),
+      grown: { tiles: results.length, pixelTiles: results.filter((r) => !r.exact).length, beyond: growth.state.beyond, stopped },
+    };
+    this.fillReport = report;
     return report;
   }
 
@@ -1721,6 +2014,11 @@ export class Editor {
    * any; otherwise deselects everything.
    */
   cancel(): void {
+    if (this.growth !== null) {
+      // the zone growing beyond the screen stops there, and stays
+      this.stopGrowth(true);
+      return;
+    }
     if (this.pivotDrag) {
       this.pivotDrag = null; // the cross stays where it was
       return;

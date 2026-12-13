@@ -4,6 +4,7 @@ import { type RenderStats, WebGL2Unavailable, WebGLRenderer } from "@eurekanvas/
 import { buttonChanges, describePen, drawingFileName, nextPen, parseStoredBrushWidth, parseStoredBucket, parseStoredInk, parseStoredPen, parseStoredTint, stepPen } from "./controls";
 import { Editor, type FillReport, type InkKey, type Modifiers, type Pen, type SelectionReport } from "./editor";
 import { keepUnreadable, loadAutosave, saveAutosave } from "./storage";
+import type { TileJob, TileResult } from "./bucket-tile";
 import { showUnsupported } from "./unsupported";
 
 const canvas = document.getElementById("canvas") as HTMLCanvasElement | null;
@@ -316,6 +317,40 @@ function pasteIntoGroup(): void {
   }
 }
 
+// The zone of the bucket grows beyond the screen tile after tile: each tile is drawn here, in a frame (the screen is
+// drawn again just after), and found by the worker, beside the page, which stays smooth.
+const bucketWorker = new Worker(new URL("./bucket-worker.ts", import.meta.url), { type: "module" });
+let tileRunning = false;
+function growTiles(): void {
+  if (tileRunning || !editor.growing) return;
+  const job: TileJob | null = editor.growthJob();
+  if (job !== null) {
+    tileRunning = true;
+    bucketWorker.postMessage(job, [job.raster.data.buffer]);
+    return;
+  }
+  const stopped = editor.takeFillReport(); // the drawing changed, or its pixels could not be had
+  if (stopped !== null) showMessage(fillMessage(stopped));
+}
+bucketWorker.onmessage = (event: MessageEvent<TileResult>) => {
+  tileRunning = false;
+  const report = editor.growthResult(event.data);
+  if (report !== null) {
+    editor.takeFillReport(); // told here
+    showMessage(fillMessage(report));
+  } else if (editor.growing) showMessage(growingMessage());
+  changed();
+  invalidate();
+};
+bucketWorker.onerror = (event) => {
+  tileRunning = false;
+  console.error("the bucket worker failed", event);
+  editor.cancel();
+  const stopped = editor.takeFillReport();
+  if (stopped !== null) showMessage(fillMessage(stopped), "warning");
+  invalidate();
+};
+
 // Frames are drawn at most once per animation frame, and only when something changed.
 let frameRequested = false;
 function invalidate(): void {
@@ -325,6 +360,7 @@ function invalidate(): void {
     frameRequested = false;
     const glided = editor.isZoomAnimating;
     const gliding = editor.tick(now); // the view gliding to the zoom of the notches, when it is animated
+    growTiles();
     const scene = editor.scene;
     renderer.render(scene);
     updateCursor();
@@ -515,6 +551,21 @@ function fillToolMessage(): string {
   return `fill: bucket   ${tolerances}   (left button: an area of the zone around the pointer; B + wheel: gaps, C + wheel: colours)`;
 }
 
+/** What the bucket says while its zone grows beyond the screen. */
+function growingMessage(): string {
+  const tiles = editor.grownTiles;
+  return `area: growing beyond the screen${tiles > 0 ? `, ${tiles} screen${tiles === 1 ? "" : "s"} so far` : ""} (Escape stops it, Ctrl+Z removes it)`;
+}
+
+/** What the bucket says of a zone that grew beyond the screen. */
+function grownMessage(grown: { readonly tiles: number; readonly pixelTiles: number; readonly beyond: boolean; readonly stopped: boolean }): string {
+  const over = `, over ${grown.tiles} screen${grown.tiles === 1 ? "" : "s"}`;
+  const pixels = grown.pixelTiles === 0 ? "" : `, ${grown.pixelTiles} of them with its edge along the pixels`;
+  const beyond = grown.beyond ? ", cut where it leaves the drawing (it would go on forever)" : "";
+  const stopped = grown.stopped ? ", stopped before its end" : "";
+  return `${over}${pixels}${beyond}${stopped}`;
+}
+
 /** How many holes the bucket with holes made; how many points it copied, when that is a lot. */
 function holesMessage(holes: { readonly details: number; readonly points: number } | undefined): string {
   if (holes === undefined) return "";
@@ -528,8 +579,14 @@ const HEAVY_HOLES_POINTS = 10_000;
 /** What a fill says. */
 function fillMessage(report: FillReport): string {
   switch (report.kind) {
-    case "bucket":
-      return `area: ${describeInk(report.ink)}${report.exact ? "" : ", its edge along the pixels"}${report.cut ? ", cut at the edge of the screen" : ""}${holesMessage(report.holes)} (Ctrl+Z removes it)`;
+    case "bucket": {
+      if (report.grown === undefined && editor.growing) return growingMessage();
+      const edge =
+        report.grown === undefined
+          ? `${report.exact ? "" : ", its edge along the pixels"}${report.cut ? ", cut at the edge of the screen" : ""}`
+          : grownMessage(report.grown);
+      return `area: ${describeInk(report.ink)}${edge}${holesMessage(report.holes)} (Ctrl+Z removes it)`;
+    }
     case "transparent":
       return "the brush is transparent: the bucket would make an invisible area";
     case "filled":
@@ -589,6 +646,8 @@ window.addEventListener("keydown", (event) => {
   } else if (event.key === "Escape") {
     hideMessage();
     editor.cancel();
+    const stopped = editor.takeFillReport(); // a zone growing beyond the screen, stopped
+    if (stopped !== null) showMessage(fillMessage(stopped));
     changed(); // a selection being turned is put back
     invalidate();
   } else if (event.key === "Alt") {

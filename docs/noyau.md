@@ -1378,3 +1378,50 @@ Ce que ça demande au moteur (B3a) : un trou à la ligne d'un détail placé dan
   - une spirale de 12 000 points donne le message « 12,027 points of their ink copied » ;
   - toutes les mutations sont attrapées : 5 sur 5 pour B3a, 16 sur 16 pour B3b.
 
+## Le seau, étape A3 : décisions (2026-12-13)
+
+La croissance au-delà de l'écran et la zone infinie, décidées le 2026-12-06 (« Le seau : décisions », « Le seau parfait : décisions ») ; restait le comment. Décisions de Sébastien :
+- **Par carreaux** de la taille de l'écran, au zoom du clic, rendus sans être montrés, **à la finesse de l'écran** (×1,5 chez lui : 1 536 × 1 152 pixels par carreau), pour qu'un trait qui borde la zone à l'écran la borde partout pareil.
+- **Exacte à chaque carreau** : l'objet existe dès le clic, et à chaque carreau ajouté il reprend son contour exact (B), jamais de liseré, même pendant la croissance.
+- **Le coût, mesuré** sur son dessin et son écran : par carreau, 5 à 8 ms pour les pixels, 35 à 125 ms pour la zone en pixels, 45 à 150 ms pour le contour exact et les copies, soit 0,1 à 0,3 s ; une zone de 100 écrans prend 10 à 30 s. (L'estimation donnée avant la mesure, 30 à 40 ms, était trop basse.) Le contour exact se fait carreau par carreau, et les carreaux sont recousus le long de leurs bords : être exact à chaque carreau coûte au total autant qu'être exact à la fin, et non deux fois plus comme annoncé.
+- **Dans un Web Worker** : les pixels sont rendus sur la page par la carte graphique ; la zone et le contour exact se calculent à côté, donc la vue reste fluide pendant toute la croissance.
+- **La zone infinie : longer le dessin seul**. Un carreau où aucun objet ne passe est de la page : il est sauté, sans rendu. Seuls les carreaux qui touchent de l'encre sont rendus, si bien que le coût suit le tour du dessin, pas la surface. Jusqu'à la fin, la zone grandit comme une zone finie ; quand le tour est fait, elle devient infinie (« tout, sauf l'intérieur de ses bords »). `Échap` avant : on garde la partie trouvée.
+- **Les étapes** :
+  - **A3a**, la croissance d'une zone finie : les carreaux, `Échap`, `Ctrl+Z`, la vue libre ;
+  - **A3b**, la zone infinie : le drapeau du format version 5, le rendu, le clic, la pipette ;
+  - **A3c**, dessiner pendant la croissance : un trait neuf devient un bord si le seau ne l'a pas dépassé.
+
+### A3a fait : la croissance d'une zone finie
+
+- **Les carreaux** (`bucket-growth.ts`) : de la taille de l'écran, vus par la caméra du clic, décalée d'un nombre entier de pixels (`pan`).
+  - Seul leur cœur compte : l'écran moins une marge de 48 px d'écran sur chaque côté, que les voisins voient aussi. Ainsi, une fente près d'une couture se ferme comme ailleurs.
+  - Un carreau part des graines que ses voisins lui envoient : les pixels de la zone juste hors de leur cœur.
+  - Un carreau déjà fait n'est refait que si une graine tombe hors de ce qu'il a atteint sur le pourtour de son cœur.
+  - La croissance ne va pas hors de la boîte exacte du dessin, agrandie d'un écran : une zone qui en sort s'arrête là, et le message dit qu'elle continuerait (A3b).
+- **Un carreau** (`bucket-tile.ts`, `growTile`, dans un Web Worker, `bucket-worker.ts`) :
+  - `tileZone` (`bucket.ts`) étend le seau des pixels à plusieurs graines, à une couleur donnée (celle du clic), coupé au cœur. Elle dit si la zone ferme les fentes ; c'est décidé au premier carreau, comme le faisait le seau à l'écran.
+  - `exactZone` travaille sur le cœur, sans changement : son bord « écran » est le bord du cœur.
+  - Il renvoie les contours dans les coordonnées du clic, s'ils sont exacts, les bords, les encres qui tiennent la zone, les détails (par leur place dans le dessin), et les graines des voisins.
+- **La couture** (`stitched`) :
+  - les points à moins de 10⁻⁶ px d'une couture y sont ramenés ;
+  - les morceaux de contour le long d'une couture s'annulent quand ils vont dans les deux sens, et ce qui reste (une zone coupée là) demeure ;
+  - les chaînes se raccordent par leurs bouts, à 10⁻⁶ px près ;
+  - un bout qui ne trouve rien (un carreau en pixels à côté d'un carreau exact) va au départ libre le plus proche.
+- **L'éditeur** :
+  - le clic du seau crée la zone de l'écran comme avant ; si elle touche le bord de l'écran, la croissance démarre (`growthJob`, `growthResult`) ;
+  - à chaque carreau, la zone est refaite à partir de tous les carreaux (contours, copies d'encre, trous, place), dans la même action ;
+  - la zone de l'écran reste jusqu'à ce que les carreaux autour du clic soient faits, pour ne pas montrer la marge vide ;
+  - `Échap` arrête la croissance et garde la zone (« stopped before its end ») ; `Ctrl+Z` l'enlève ; tout autre changement du dessin l'arrête en la gardant ;
+  - un carreau d'une croissance finie est ignoré (les croissances sont numérotées).
+- **La page** : un carreau est rendu par image, juste avant le dessin de l'écran, puis calculé par le worker ; le message dit le nombre d'écrans à mesure.
+- **Vérifié** :
+  - les tests : `tileZone`, la grille, la couture (deux et quatre carreaux, un anneau dont le trou traverse une couture, des bouts presque confondus), la croissance (graines, retours, limites), et l'éditeur (un cadre de plus de 30 carreaux rempli exactement, `Échap`, `Ctrl+Z`, la vue bougée, un trait ajouté, le seau à trous hors de l'écran, une zone qui sort du dessin) ;
+  - le panneau Browser, sur un cadre de 2 600 × 2 000 px avec un mur, une fente fermée, des points et une vague :
+    - la zone remplit tout à gauche du mur ;
+    - zone seule + bords seuls = 1 exactement sur les coutures où passent les bords, à 2⁰, 2³, 2⁸ et 2¹⁶ ;
+    - 12 écrans en 1,45 s, sans image de plus de 9 ms pendant la croissance (le panneau visible) ;
+    - `Échap`, `Ctrl+Z` et l'aller-retour du fichier sont justes.
+  - **Contrôle par mutation** : 24 modifications. Au premier passage, 8 survivaient :
+    - 7 venaient de trous dans les tests, bouchés : les graines venues de la bande reprise vers les bords, le raccord des bouts trop serré, le recalage sur la couture, un carreau d'une croissance finie, la zone de l'écran gardée, les carreaux en pixels comptés, et l'exactitude d'un carreau ;
+    - 1 était du code inutile, retiré : l'écart des restes de couture plus courts que 10⁻⁶ px, que le raccord des bouts efface déjà.
+

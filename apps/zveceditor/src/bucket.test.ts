@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ScreenPoint } from "@eurekanvas/engine";
-import { type Raster, bucketZone, inZone, simplified, traceContours } from "./bucket";
+import { type Raster, bucketZone, inZone, simplified, tileZone, traceContours } from "./bucket";
 
 type Rgba = readonly [number, number, number, number];
 const WHITE: Rgba = [255, 255, 255, 255];
@@ -217,3 +217,86 @@ describe("the contours of a zone", () => {
     expect(simplified([{ x: 0, y: 0 }, { x: 1, y: 1 }], 0.5)).toHaveLength(2);
   });
 });
+
+describe("a part of a zone that goes on beyond it", () => {
+  const whole = (picture: Raster) => ({ x0: 0, y0: 0, x1: picture.width, y1: picture.height });
+  const at = (picture: Raster, x: number, y: number): number => y * picture.width + x;
+
+  it("starts from several seeds, of the colour it is given", () => {
+    // two rooms, a wall between them; a grey pixel in the left one
+    const picture = raster(60, 40, (set) => {
+      for (let y = 0; y < 40; y++) set(30, y);
+      set(10, 10, [200, 200, 200, 255]);
+    });
+    const both = tileZone(picture, [at(picture, 10, 20), at(picture, 50, 20)], WHITE, 0, 0.1, whole(picture), null);
+    expect(count(both.zone.mask)).toBe(60 * 40 - 40 - 1);
+    // a seed of another colour than the zone is left out
+    const one = tileZone(picture, [at(picture, 10, 10), at(picture, 50, 20)], WHITE, 0, 0.1, whole(picture), null);
+    expect(count(one.zone.mask)).toBe(29 * 40);
+    // of the colour of the wall: the wall
+    expect(count(tileZone(picture, [at(picture, 30, 5)], BLACK, 0, 0.1, whole(picture), null).zone.mask)).toBe(40);
+    // as the bucket finds it from one pixel
+    const single = tileZone(picture, [at(picture, 50, 20)], WHITE, 4, 0.1, whole(picture), null).zone;
+    expect(single).toEqual(bucketZone(picture, { x: 50.5, y: 20.5 }, 4, 0.1));
+  });
+
+  it("is cut to its core, and says where it goes on beyond it and where it reaches its edge", () => {
+    const picture = raster(60, 40, (set) => {
+      for (let y = 0; y < 40; y++) set(25, y);
+    });
+    const core = { x0: 10, y0: 10, x1: 50, y1: 30 };
+    const found = tileZone(picture, [at(picture, 40, 20)], WHITE, 0, 0.1, core, null);
+    const { zone } = found;
+    expect([zone.width, zone.height]).toEqual([40, 20]);
+    // right of the wall, in the core: x from 26 to 49
+    expect(count(zone.mask)).toBe(24 * 20);
+    expect(zone.mask[0 * 40 + 15]).toBe(0);
+    expect(zone.mask[0 * 40 + 16]).toBe(1);
+    expect(zone.cut).toBe(true);
+    expect(zone.contours).toHaveLength(1);
+    // its corners cut by a quarter of a pixel square each
+    expect(areaOf(zone.contours)).toBe(24 * 20 - 4 / 8);
+    // one pixel outside the core: above and below it (x from 26 to 50), and on its right (y from 10 to 29)
+    const beyond = new Set(found.beyond);
+    expect(beyond.size).toBe(25 * 2 + 20);
+    expect(beyond.has(at(picture, 50, 9))).toBe(true);
+    expect(beyond.has(at(picture, 9, 20))).toBe(false);
+    expect(beyond.has(at(picture, 40, 20))).toBe(false);
+    // on the edge of the core: top and bottom rows (x from 26 to 49) and the right column
+    const rim = new Set(found.rim);
+    expect(rim.size).toBe(24 * 2 + 20 - 2);
+    expect(rim.has(at(picture, 49, 10))).toBe(true);
+    expect(rim.has(at(picture, 40, 20))).toBe(false);
+    // the zone found in the whole picture goes on nowhere
+    expect(tileZone(picture, [at(picture, 40, 20)], WHITE, 0, 0.1, whole(picture), null).beyond).toEqual([]);
+  });
+
+  it("closes the gaps, or not, as it is told", () => {
+    // a wall with a gap of 2 pixels
+    const picture = raster(60, 40, (set) => {
+      for (let y = 0; y < 40; y++) if (y !== 19 && y !== 20) set(30, y);
+    });
+    const seed = [at(picture, 10, 20)];
+    const closing = tileZone(picture, seed, WHITE, 4, 0.1, whole(picture), null);
+    expect(closing.closing).toBe(true);
+    expect(closing.zone.mask[20 * 60 + 50]).toBe(0);
+    const open = tileZone(picture, seed, WHITE, 4, 0.1, whole(picture), false);
+    expect(open.closing).toBe(false);
+    expect(open.zone.mask[20 * 60 + 50]).toBe(1);
+    // what goes on beyond the core: what it reached, not what it took back towards the borders
+    const walled = raster(60, 40, (set) => {
+      for (let y = 0; y < 40; y++) set(52, y);
+    });
+    const core = { x0: 10, y0: 10, x1: 50, y1: 30 };
+    const near = tileZone(walled, [at(walled, 20, 20)], WHITE, 4, 0.1, core, null);
+    expect(near.zone.mask[5 * 40 + 39]).toBe(1);
+    expect(near.beyond.filter((i) => i % 60 === 50)).toEqual([]);
+    // told to close them, a seed too close to a border is left out
+    expect(count(tileZone(picture, [at(picture, 29, 5)], WHITE, 4, 0.1, whole(picture), true).zone.mask)).toBe(0);
+    // not told: it decides at its first seed, as the bucket does
+    const first = tileZone(picture, [at(picture, 29, 5)], WHITE, 4, 0.1, whole(picture), null);
+    expect(first.closing).toBe(false);
+    expect(first.zone.mask[20 * 60 + 50]).toBe(1);
+  });
+});
+
