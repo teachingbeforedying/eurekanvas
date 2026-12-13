@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ScreenPoint } from "@eurekanvas/engine";
 import { type Raster, bucketZone } from "./bucket";
-import { type Shape, cleaned, exactZone, inPolygons, inkRuns, rasterized, shapeAt, within } from "./bucket-exact";
+import { type Shape, cleaned, exactZone, inPolygons, inkRuns, polygonsWithin, rasterized, shapeAt, within } from "./bucket-exact";
 
 const SIZE = 80;
 
@@ -89,6 +89,24 @@ function sameContour(contour: readonly ScreenPoint[], expected: readonly (readon
 }
 
 const square = [[20, 20], [60, 20], [60, 60], [20, 60], [20, 20]] as const;
+
+describe("polygons within others", () => {
+  const box = (x0: number, y0: number, x1: number, y1: number) => [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
+  // a U: a square with a notch from the top down to the middle
+  const u = [[{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 50 }, { x: 60, y: 50 }, { x: 60, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }]];
+
+  it("are inside when all their points are and none of their sides crosses", () => {
+    expect(polygonsWithin([box(10, 60, 90, 90)], u)).toBe(true);
+    expect(polygonsWithin([box(10, 60, 90, 90), box(70, 10, 90, 40)], u)).toBe(true);
+    // a corner out
+    expect(polygonsWithin([box(10, 60, 110, 90)], u)).toBe(false);
+    // all its corners in the U, its top across the notch
+    expect(polygonsWithin([box(10, 30, 90, 90)], u)).toBe(false);
+    expect(polygonsWithin([], u)).toBe(false);
+    // a hole of the outer polygons counts as out
+    expect(polygonsWithin([box(45, 45, 55, 55)], [box(0, 0, 100, 100), box(40, 40, 60, 60)])).toBe(false);
+  });
+});
 
 describe("the exact zone of the bucket", () => {
   it("goes along the middle of a closed stroke around it", () => {

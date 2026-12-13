@@ -1347,3 +1347,34 @@ Reste en pixels, comme avant :
 - un bord vu à travers ce qui donne sa couleur (un voile translucide par-dessus) ;
 - une encre épaisse en dégradé quand la tolérance n'en prend qu'une partie.
 
+
+## Le seau, étape B3 : décisions (2026-12-13)
+
+Depuis B2, la zone s'arrête au bord de l'encre : un trou à l'encre exacte d'un détail ne change l'image que sous un détail translucide, ou si l'on déplace ce détail après coup. Décisions de Sébastien :
+- **Les trous suivent l'encre exacte** (révise « à la moitié de son épaisseur ») : chaque trait d'un détail est retiré par une copie de son encre, toutes ses sections, comme les bords en B2. L'intérieur d'un trait rempli fait un trou à sa ligne du milieu (sous son encre), et une zone de détail un trou à ses contours. Une zone de détail qui ajoute de l'encre (faite dans l'encre épaisse) fait un trou de cette encre.
+- **Tous les détails de la zone font un trou** : tout ce qui est au-dessus de sa couleur, dans la zone, sans la border ; un point visible comme un dessin caché dix niveaux plus bas.
+- **Tout est copié**, quel que soit le poids (environ 41 octets par point : un dessin caché de 5 000 points ajoute environ 200 Ko) ; au-delà de 10 000 points copiés, le message du seau le dit.
+- **L'outil** : le troisième de `².F.scroll`, après le trait et le seau.
+
+Ce que ça demande au moteur (B3a) : un trou à la ligne d'un détail placé dans un groupe tourné doit être placé comme lui. Un contour de zone à ancre propre (`PlacedContour`) peut donc porter sa propre transformation, comme une copie d'encre : une clé facultative du format version 5, comme le drapeau de zone infinie à venir. Un trait rempli de plusieurs sections fait un seul trou : ses points sont pris dans le repère de sa section la plus profonde (une erreur relative de 2⁻⁵², sous son encre).
+
+### B3 fait
+
+- **Moteur (B3a)** : `PlacedContour.transform`, facultative, écrite seulement quand elle existe. `placement.ts` la compose après celle de la zone (et de ses groupes). Le format le décrit (`docs/drawing-format.md`).
+- **Éditeur (B3b)** : `FILL_TOOLS` gagne `"holes"`. Dans `bucketPlanAt`, chaque détail passe par `detailHoles` (`bucket-shapes.ts`) :
+  - un trait : une copie retirée de toutes ses sections, entières ;
+  - un trait rempli : en plus, un trou à son intérieur ;
+  - une zone : ses contours, chacun avec sa propre ancre ;
+  - une zone qui ajoute de l'encre : ses copies ajoutées, devenues retirées.
+- **Placement des trous** : ils sont placés par la transformation du détail (`transformAt`), puis par l'inverse de celle de la zone au moment de l'insertion, comme les copies.
+- **Quand l'intérieur fait un trou** : seulement si l'intérieur du détail est tout dans la zone (`polygonsWithin` : tous ses sommets dedans, et aucun côté qui croise le contour). Sinon le trou peindrait hors de la zone, par la règle pair-impair ; le détail ne garde alors que sa copie d'encre.
+- **L'aperçu et les messages** :
+  - l'aperçu montre les trous ;
+  - le plan gardé pour un pointeur immobile change avec l'outil ;
+  - le message dit le nombre de détails, et le nombre de points copiés au-delà de 10 000.
+- **Vérifié** :
+  - un essai dans le panneau Browser (un point, un triangle rempli, une zone à trou, un groupe tourné et réduit) : en tout pixel, zone seule + détails seuls = 1 exactement (écart 0,00), à 2³, 2⁸ et 2¹⁶, droit et à ×1,37 ;
+  - l'aller-retour JSON est identique ;
+  - une spirale de 12 000 points donne le message « 12,027 points of their ink copied » ;
+  - toutes les mutations sont attrapées : 5 sur 5 pour B3a, 16 sur 16 pour B3b.
+

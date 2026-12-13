@@ -138,6 +138,25 @@ export function inPolygons(polygons: readonly (readonly ScreenPoint[])[], q: Scr
   return inside;
 }
 
+/**
+ * Whether polygons lie all inside others (even-odd): each of their points inside, and none of their sides crossing a
+ * side of the others. Empty polygons are not inside anything.
+ */
+export function polygonsWithin(inner: readonly (readonly ScreenPoint[])[], outer: readonly (readonly ScreenPoint[])[]): boolean {
+  if (inner.length === 0 || !inner.every((polygon) => polygon.every((q) => inPolygons(outer, q)))) return false;
+  const sides = (polygons: readonly (readonly ScreenPoint[])[]) =>
+    polygons.flatMap((polygon) => polygon.map((a, i) => [a, polygon[(i + 1) % polygon.length] as ScreenPoint] as const));
+  const outerSides = sides(outer).map(([a, b]) => ({ a, b, box: [Math.min(a.x, b.x), Math.max(a.x, b.x), Math.min(a.y, b.y), Math.max(a.y, b.y)] as const }));
+  const turn = (a: ScreenPoint, b: ScreenPoint, c: ScreenPoint) => Math.sign((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+  return sides(inner).every(([p, q]) => {
+    const [x0, x1, y0, y1] = [Math.min(p.x, q.x), Math.max(p.x, q.x), Math.min(p.y, q.y), Math.max(p.y, q.y)];
+    return outerSides.every(({ a, b, box }) => {
+      if (box[1] < x0 || box[0] > x1 || box[3] < y0 || box[2] > y1) return true;
+      return !(turn(p, q, a) * turn(p, q, b) < 0 && turn(a, b, p) * turn(a, b, q) < 0);
+    });
+  });
+}
+
 /** How far along a line each of its points is. */
 function arcsOf(points: readonly ScreenPoint[]): number[] {
   const arcs = [0];

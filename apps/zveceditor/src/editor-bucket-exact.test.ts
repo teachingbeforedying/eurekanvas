@@ -421,3 +421,158 @@ describe("the exact bucket", () => {
     expect(Math.max(...xs)).toBeLessThan(138.1);
   });
 });
+
+describe("the bucket with holes", () => {
+  // so close to the page that the bucket takes them in: details of the zone, not borders (a detail of another colour is
+  // a border, and the bucket already goes round it and takes its ink away)
+  const faint = { color: "#f0f0f0", opacity: 0.5 };
+  /** An editor with these objects, its bucket with holes chosen. */
+  const holesEditor = (items: readonly Item[]): Editor => {
+    const editor = bucketEditor(items);
+    editor.wheel({ x: 0, y: 0 }, 100);
+    expect(editor.fillTool).toBe("holes");
+    return editor;
+  };
+  /** Whether the area is painted at a screen point, seen by `camera`. */
+  const painted = (area: Item, camera = createCamera()) => {
+    const [fill] = selectDrawableFills(placedSections(area), camera, viewport);
+    return (p: ScreenPoint) => insideDrawnFill(fill?.commands ?? [], fill?.copies, camera, viewport, p);
+  };
+  const details = (): Item[] => [
+    stroke([[80, 50]], faint, 6),
+    { ...stroke([[110, 45], [125, 45], [118, 58], [110, 45]], faint, 2), fill: faint },
+    rectangle(85, 65, 100, 80, faint),
+  ];
+
+  it("is the third fill tool, and makes the same area as the bucket but for holes where its details are", () => {
+    const editor = holesEditor([square(), ...details()]);
+    expect(click(editor, { x: 70, y: 40 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: true, holes: { details: 3, points: 1 + 4 + 4 + 4 } });
+    const area = editor.items[0] as Area;
+    // its contour, and a hole at the inside of the filled stroke and of the area
+    expect(area.contours).toHaveLength(3);
+    // the ink of the square, then of the dot and of the filled stroke, all of it
+    expect(area.copies?.map((copy) => copy.section.points.length)).toEqual([5, 1, 4]);
+    const at = painted(area);
+    for (const p of [{ x: 70, y: 40 }, { x: 135, y: 85 }, { x: 84, y: 50 }, { x: 118, y: 62 }, { x: 102, y: 72 }]) expect(at(p), `${p.x} ${p.y}`).toBe(true);
+    // under the dot, in the filled stroke, under its line, in the small area: not painted
+    for (const p of [{ x: 80, y: 50 }, { x: 118, y: 50 }, { x: 110.5, y: 45 }, { x: 90, y: 70 }]) expect(at(p), `${p.x} ${p.y}`).toBe(false);
+    // the bucket alone goes under them
+    const plain = bucketEditor([square(), ...details()]);
+    expect(click(plain, { x: 70, y: 40 })).toEqual({ kind: "bucket", ink: yellow, cut: false, exact: true });
+    expect((plain.items[0] as Area).contours).toHaveLength(1);
+    for (const p of [{ x: 80, y: 50 }, { x: 118, y: 50 }, { x: 90, y: 70 }]) expect(painted(plain.items[0] as Item)(p)).toBe(true);
+  });
+
+  it("shows its holes in its preview, and the bucket does not", () => {
+    const editor = bucketEditor([square(), ...details()]);
+    editor.pointerMove({ x: 70, y: 40 });
+    const moves = () => (editor.fillPreview?.commands ?? []).filter((c) => c.type === "M");
+    expect(moves()).toHaveLength(1);
+    // the other tool, the pointer where it was
+    editor.wheel({ x: 0, y: 0 }, 100);
+    expect(moves()).toHaveLength(3);
+    expect(editor.fillPreview?.copies).toHaveLength(3);
+    editor.wheel({ x: 0, y: 0 }, -100);
+    expect(moves()).toHaveLength(1);
+  });
+
+  it("makes no hole at the inside of a detail that goes out of the zone, but takes its ink away", () => {
+    // a filled triangle across the right side of the square, under it
+    const across: PlacedStroke = { ...stroke([[120, 50], [160, 50], [140, 75], [120, 50]], faint, 2), fill: faint };
+    const editor = holesEditor([across, square()]);
+    expect(click(editor, { x: 70, y: 40 })).toMatchObject({ exact: true, holes: { details: 1 } });
+    const area = editor.items.find(isArea) as Area;
+    expect(area.contours).toHaveLength(1);
+    const at = painted(area);
+    // inside the triangle, in the square: painted; out of the square: not
+    expect(at({ x: 132, y: 58 })).toBe(true);
+    expect(at({ x: 148, y: 58 })).toBe(false);
+    expect(at({ x: 120, y: 50 })).toBe(false);
+  });
+
+  it("makes its holes where the details are, in a turned group", () => {
+    const turned = createTransform({ origin: { x: fromNumber(0), y: fromNumber(0) }, angle: 30, factor: 0.75 });
+    const group: Group = { items: [square(), ...details()], transform: turned };
+    const editor = holesEditor([group]);
+    expect(click(editor, { x: 100, y: 60 })).toMatchObject({ kind: "bucket", exact: true, holes: { details: 3 } });
+    // the area, wherever it went: the fill in the ink of the brush
+    const fills = selectDrawableFills(placedSections({ items: editor.items }), createCamera(), viewport);
+    const fill = fills.find((each) => each.ink === yellow);
+    expect(fill).toBeDefined();
+    const at = (p: ScreenPoint) => insideDrawnFill(fill?.commands ?? [], fill?.copies, createCamera(), viewport, p);
+    // the middle of each detail, seen where the group puts it
+    const seen = (x: number, y: number): ScreenPoint => {
+      const placed = placedSections({ items: [stroke([[x, y]])], transform: turned })[0] as NonNullable<ReturnType<typeof placedSections>[number]>;
+      return localToScreen(projectSection(placed, createCamera(), viewport) as NonNullable<ReturnType<typeof projectSection>>, { x: 0, y: 0 });
+    };
+    for (const [x, y] of [[80, 50], [118, 50], [92, 72]] as const) expect(at(seen(x, y)), `${x} ${y}`).toBe(false);
+    expect(at(seen(70, 40))).toBe(true);
+  });
+
+  it("makes one hole for a filled stroke drawn at two levels, exact at both", () => {
+    // a triangle: two of its sides at level 0, the third drawn twice as small, at level 1
+    const filled: PlacedStroke = {
+      sections: [
+        { anchor: { x: fromNumber(10), y: fromNumber(-15) }, zLevel: 0, points: [{ x: 0, y: 0, width: 2 }, { x: 15, y: 0, width: 2 }, { x: 8, y: 13, width: 2 }] },
+        { anchor: { x: fromNumber(18), y: fromNumber(-2) }, zLevel: 1, points: [{ x: 0, y: 0, width: 4 }, { x: -16, y: -26, width: 4 }] },
+      ],
+      ink: faint,
+      fill: faint,
+    };
+    const editor = holesEditor([square(), filled]);
+    expect(click(editor, { x: 70, y: 40 })).toMatchObject({ exact: true, holes: { details: 1 } });
+    const area = editor.items[0] as Area;
+    const hole = area.contours[1] as { zLevel: number; points: readonly { x: number; y: number }[] };
+    expect(hole.zLevel).toBe(1);
+    expect(hole.points).toHaveLength(5);
+    // the ink of both of its sections taken away
+    expect(area.copies?.slice(-2).map((copy) => copy.section)).toEqual(filled.sections);
+    const at = painted(area);
+    expect(at({ x: 118, y: 50 })).toBe(false);
+    expect(at({ x: 118, y: 40 })).toBe(true);
+  });
+
+  it("makes holes for a drawing hidden 2^30 times smaller, exact where it is", () => {
+    const deep = 30;
+    const unit = 2 ** -deep;
+    // a filled triangle 12 units wide, at (80, 50) on the screen: far too small to be seen
+    const hidden: PlacedStroke = {
+      sections: [{ anchor: { x: fromNumber(-20), y: fromNumber(-10) }, zLevel: deep, points: [{ x: 0, y: 0, width: 1 }, { x: 12, y: 0, width: 1 }, { x: 6, y: 10, width: 1 }, { x: 0, y: 0, width: 1 }] }],
+      ink: faint,
+      fill: faint,
+    };
+    const editor = holesEditor([square(), hidden]);
+    expect(click(editor, { x: 70, y: 40 })).toMatchObject({ exact: true, holes: { details: 1, points: 8 } });
+    const area = editor.items[0] as Area;
+    expect(area.copies?.[1]?.section.anchor).toBe(hidden.sections[0]?.anchor);
+    // seen 2^30 times closer, around the triangle: the middle of the screen is its corner (0, 0)
+    const close = createCamera({ center: { x: fromNumber(-20 + 6 * unit), y: fromNumber(-10 + 4 * unit) }, zLevel: deep });
+    const at = painted(area, close);
+    // its middle and its line: not painted; beside it: painted
+    expect(at({ x: 100, y: 60 })).toBe(false);
+    expect(at({ x: 100 - 6, y: 60 - 4 })).toBe(false);
+    expect(at({ x: 100 + 20, y: 60 })).toBe(true);
+    expect(at({ x: 100, y: 60 + 10 })).toBe(true);
+  });
+
+  it("makes a hole of the ink that a detail area holds", () => {
+    const thick = stroke([[80, 60], [120, 60]], faint, 10);
+    const made = bucketEditor([thick]);
+    made.setBucketColour(0);
+    made.setInk(faint);
+    expect(click(made, { x: 100, y: 60 })).toMatchObject({ exact: true });
+    const held = made.items[1] as Area;
+    expect(held.copies?.[0]?.add).toBe(true);
+    // the thick stroke and the area that holds its ink, details in a square
+    const editor = holesEditor([square(), thick, held]);
+    expect(click(editor, { x: 70, y: 40 })).toMatchObject({ exact: true, holes: { details: 2 } });
+    const area = editor.items[0] as Area;
+    // no hole at its contours, 2 pixels round the ink: its ink taken away, not added
+    expect(area.contours).toHaveLength(1);
+    expect(area.copies?.every((copy) => copy.add === undefined)).toBe(true);
+    const at = painted(area);
+    expect(at({ x: 100, y: 60 })).toBe(false);
+    expect(at({ x: 100, y: 67 })).toBe(true);
+  });
+});
+

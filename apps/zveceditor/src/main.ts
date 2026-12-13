@@ -509,14 +509,27 @@ function inkKeyHeld(): boolean {
 function fillToolMessage(): string {
   if (editor.fillTool === "stroke") return "fill: stroke   (left button: fill the closed stroke around the pointer)";
   const tolerances = `gaps ${editor.bucketGap} px, colours ${Math.round(editor.bucketColour * 100)} %`;
+  if (editor.fillTool === "holes") {
+    return `fill: bucket with holes   ${tolerances}   (left button: an area of the zone around the pointer, with holes where the details in it are; B + wheel: gaps, C + wheel: colours)`;
+  }
   return `fill: bucket   ${tolerances}   (left button: an area of the zone around the pointer; B + wheel: gaps, C + wheel: colours)`;
 }
+
+/** How many holes the bucket with holes made; how many points it copied, when that is a lot. */
+function holesMessage(holes: { readonly details: number; readonly points: number } | undefined): string {
+  if (holes === undefined) return "";
+  const made = `, ${holes.details === 0 ? "no detail in it" : holes.details === 1 ? "a hole for 1 detail" : `holes for ${holes.details} details`}`;
+  return holes.points > HEAVY_HOLES_POINTS ? `${made} (${holes.points.toLocaleString("en")} points of their ink copied)` : made;
+}
+
+/** Above that many points copied for its holes, the bucket with holes says it. */
+const HEAVY_HOLES_POINTS = 10_000;
 
 /** What a fill says. */
 function fillMessage(report: FillReport): string {
   switch (report.kind) {
     case "bucket":
-      return `area: ${describeInk(report.ink)}${report.exact ? "" : ", its edge along the pixels"}${report.cut ? ", cut at the edge of the screen" : ""} (Ctrl+Z removes it)`;
+      return `area: ${describeInk(report.ink)}${report.exact ? "" : ", its edge along the pixels"}${report.cut ? ", cut at the edge of the screen" : ""}${holesMessage(report.holes)} (Ctrl+Z removes it)`;
     case "transparent":
       return "the brush is transparent: the bucket would make an invisible area";
     case "filled":

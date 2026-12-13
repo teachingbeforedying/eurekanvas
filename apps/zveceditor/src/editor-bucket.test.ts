@@ -69,11 +69,15 @@ function onScreen(editor: Editor, area: Area, p: { x: number; y: number }): Scre
 }
 
 describe("the bucket (².F, the second fill tool)", () => {
-  it("is chosen by the wheel, after the stroke, and back", () => {
+  it("is chosen by the wheel, after the stroke, before the bucket with holes, and back", () => {
     const editor = bucketEditor(source().pixels);
     expect(editor.fillTool).toBe("bucket");
     editor.wheel({ x: 0, y: 0 }, 100);
+    expect(editor.fillTool).toBe("holes");
+    editor.wheel({ x: 0, y: 0 }, 100);
     expect(editor.fillTool).toBe("stroke");
+    editor.wheel({ x: 0, y: 0 }, -100);
+    expect(editor.fillTool).toBe("holes");
     editor.wheel({ x: 0, y: 0 }, -100);
     expect(editor.fillTool).toBe("bucket");
   });
@@ -152,7 +156,7 @@ describe("the bucket (².F, the second fill tool)", () => {
     expect(commands[commands.length - 1]?.type).toBe("Z");
     expect(commands.filter((c) => c.type === "M")).toHaveLength(1);
     // the stroke tool again: no zone
-    editor.wheel({ x: 0, y: 0 }, 100);
+    editor.wheel({ x: 0, y: 0 }, -100);
     expect(editor.fillPreview).toBeNull();
   });
 

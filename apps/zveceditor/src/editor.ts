@@ -4,6 +4,7 @@ import {
   DEFAULT_INK,
   type Area,
   type InkCopy,
+  type PlacedContour,
   type Drawing,
   type Group,
   type Ink,
@@ -86,8 +87,8 @@ import {
 import { BLACK_INDEX, INK_COLORS, PAGE_COLORS, WHITE_INDEX, inkGap, lighter, moreOpaque, stepped, tintOf, turnedHue, type Tint } from "./ink";
 import { Rope } from "./rope";
 import { BUCKET_COLOUR_STEP, BUCKET_DEFAULT_COLOUR, BUCKET_DEFAULT_GAP, BUCKET_MAX_GAP, type BucketZone, type Raster, bucketZone, inZone } from "./bucket";
-import { type Shape, exactZone, inkRuns, shapeAt, within } from "./bucket-exact";
-import { type BucketPlace, areaCopies, bucketPlace, inkCopies, placedInkCopies, shapeOf } from "./bucket-shapes";
+import { type Shape, exactZone, inkRuns, polygonsWithin, shapeAt, within } from "./bucket-exact";
+import { type BucketPlace, areaCopies, bucketPlace, detailHoles, inkCopies, placedInkCopies, shapeOf } from "./bucket-shapes";
 
 type BrushPreview = NonNullable<Scene["brush"]>;
 type Swatch = NonNullable<Scene["swatch"]>;
@@ -97,7 +98,7 @@ type FillPreview = NonNullable<Scene["fillPreview"]>;
  * The fill tools that `².F` + wheel goes through: only those that work so far. `stroke` fills the closed stroke around
  * the pointer; `bucket` makes an area of the zone around it, as seen on the screen.
  */
-export const FILL_TOOLS = ["stroke", "bucket"] as const;
+export const FILL_TOOLS = ["stroke", "bucket", "holes"] as const;
 export type FillTool = (typeof FILL_TOOLS)[number];
 
 /** How far apart, on the screen, the ends of a stroke may be for it to be closed, and filled. */
@@ -119,7 +120,14 @@ export type PixelSource = (scene: Scene) => Raster | null;
 export type FillReport =
   | { readonly kind: "filled"; readonly ink: Ink }
   | { readonly kind: "emptied" }
-  | { readonly kind: "bucket"; readonly ink: Ink; readonly cut: boolean; readonly exact: boolean }
+  | {
+      readonly kind: "bucket";
+      readonly ink: Ink;
+      readonly cut: boolean;
+      readonly exact: boolean;
+      /** With the bucket with holes: how many details it avoids, and how many points of them it copied. */
+      readonly holes?: { readonly details: number; readonly points: number };
+    }
   | { readonly kind: "transparent" }
   | { readonly kind: "notClosed"; readonly gap: number }
   | { readonly kind: "nothing" };
@@ -164,6 +172,8 @@ interface BucketPlan {
   readonly place: BucketPlace;
   /** The ink of its borders that the area takes away, for an area put where the world is. */
   readonly copies: readonly InkCopy[];
+  /** With the bucket with holes: its holes at the inside of its details, placed where they are, and as they are seen. */
+  readonly holes: { readonly contours: readonly PlacedContour[]; readonly seen: readonly (readonly ScreenPoint[])[]; readonly details: number; readonly points: number } | null;
 }
 
 /** The area inside a polygon of path commands (its lines only), in square pixels. */
@@ -729,11 +739,11 @@ export class Editor {
   get fillPreview(): FillPreview | null {
     if (!this.filling || !this.pointerInside || this._ink.opacity === 0) return null;
     const ink = { color: this._ink.color, opacity: this._ink.opacity / 2 };
-    if (this._fillTool === "bucket") {
+    if (this._fillTool !== "stroke") {
       const plan = this.bucketPlanAt(this.last);
       if (plan === null) return null;
       const commands: PathCommand[] = [];
-      for (const loop of plan.contours) {
+      for (const loop of [...plan.contours, ...(plan.holes?.seen ?? [])]) {
         loop.forEach(({ x, y }, i) => commands.push({ type: i === 0 ? "M" : "L", x, y }));
         commands.push({ type: "Z" });
       }
@@ -835,7 +845,8 @@ export class Editor {
   private bucketPlanAt(p: ScreenPoint): BucketPlan | null {
     const zone = this.bucketZoneAt(p);
     if (zone === null) return null;
-    if (this.bucketPlanned !== null && this.bucketPlanned.zone === zone) return this.bucketPlanned;
+    const holed = this._fillTool === "holes";
+    if (this.bucketPlanned !== null && this.bucketPlanned.zone === zone && (this.bucketPlanned.holes !== null) === holed) return this.bucketPlanned;
     const { shapes, places } = this.shapesOnScreen();
     const source = shapeAt(shapes, p);
     const found = exactZone(zone, shapes, source);
@@ -854,7 +865,24 @@ export class Editor {
       const [index, ...path] = places[source] as readonly number[];
       copies.push(...areaCopies(this.finished[index as number] as Item, path));
     }
-    this.bucketPlanned = { zone, contours, exact: found.contours !== null, place, copies };
+    // with holes: each detail takes its ink away, and its inside when all of it is in the zone
+    let holes: BucketPlan["holes"] = null;
+    if (holed) {
+      const [contoursOf, seen]: [PlacedContour[], (readonly ScreenPoint[])[]] = [[], []];
+      let points = 0;
+      for (const d of details) {
+        const shape = shapes[d] as Shape;
+        const inside = polygonsWithin(shape.fill, contours);
+        const [index, ...path] = places[d] as readonly number[];
+        const made = detailHoles(this.finished[index as number] as Item, path, inside);
+        copies.push(...made.copies);
+        contoursOf.push(...made.contours);
+        if (made.contours.length > 0) seen.push(...shape.fill);
+        points += made.points;
+      }
+      holes = { contours: contoursOf, seen, details: details.length, points };
+    }
+    this.bucketPlanned = { zone, contours, exact: found.contours !== null, place, copies, holes };
     return this.bucketPlanned;
   }
 
@@ -871,7 +899,7 @@ export class Editor {
     if (this._ink.opacity === 0) return { kind: "transparent" };
     if ((this.bucketPlanAt(p)?.contours.length ?? 0) === 0) return { kind: "nothing" };
     this.interruptHold();
-    const { zone, contours, exact, place, copies } = this.bucketPlanAt(p) as BucketPlan; // the same zone, perhaps in a drawing with a new object
+    const { zone, contours, exact, place, copies, holes } = this.bucketPlanAt(p) as BucketPlan; // the same zone, perhaps in a drawing with a new object
     const { center, zLevel, factor, angle, mirror } = this._camera;
     const turn = turnOf(angle);
     const [mx, my] = [this._viewport.width / 2, this._viewport.height / 2];
@@ -880,8 +908,14 @@ export class Editor {
       const back = unturned(turn, (x - mx) / factor, (y - my) / factor);
       return { x: back.x, y: mirror ? -back.y : back.y };
     };
-    const area: Area = { anchor: center, zLevel, contours: contours.map((loop) => loop.map(local)), fill: this._ink, ...(copies.length > 0 && { copies }) };
-    const report: FillReport = { kind: "bucket", ink: this._ink, cut: zone.cut, exact };
+    const area: Area = {
+      anchor: center,
+      zLevel,
+      contours: [...contours.map((loop) => loop.map(local)), ...(holes?.contours ?? [])],
+      fill: this._ink,
+      ...(copies.length > 0 && { copies }),
+    };
+    const report: FillReport = { kind: "bucket", ink: this._ink, cut: zone.cut, exact, ...(holes && { holes: { details: holes.details, points: holes.points } }) };
     if (place.root === null) {
       this.commit([...this.finished.slice(0, place.at), area, ...this.finished.slice(place.at)]);
       return report;
@@ -945,7 +979,7 @@ export class Editor {
    * hold drawn so far first become their object, as for any other action in the middle of a hold.
    */
   private fillAt(p: ScreenPoint): FillReport {
-    if (this._fillTool === "bucket") return this.bucketAt(p);
+    if (this._fillTool !== "stroke") return this.bucketAt(p);
     const found = this.fillTargetAt(p);
     if (found === null) return { kind: "nothing" };
     if (found.gap > FILL_CLOSING_PIXELS) return { kind: "notClosed", gap: found.gap };

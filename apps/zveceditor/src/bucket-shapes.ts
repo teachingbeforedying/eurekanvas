@@ -6,21 +6,28 @@ import {
   type Group,
   type InkCopy,
   type Item,
-  type PlacedCopy,
   type PathCommand,
+  type PlacedContour,
+  type PlacedCopy,
   type PlacedSection,
   type PlacedStroke,
   type ScreenPoint,
+  type Section,
   type Transform,
   type Viewport,
   composeTransforms,
+  contourPlace,
   fillOutline,
   isArea,
+  isGroup,
   localToScreen,
   placeSection,
   placedAlone,
   projectSection,
   selectDrawableSections,
+  shift,
+  sub,
+  toNumber,
 } from "@eurekanvas/engine";
 import type { InkLine, InkRun, Shape } from "./bucket-exact";
 
@@ -144,6 +151,67 @@ export function areaCopies(root: Item, path: readonly number[]): InkCopy[] {
     const { transform: _, ...rest } = copy;
     return { ...rest, ...(transform && { transform }) };
   });
+}
+
+/** What an area makes of a detail with the bucket with holes: ink to take away, and holes at its own place. */
+export interface DetailHoles {
+  readonly copies: readonly InkCopy[];
+  readonly contours: readonly PlacedContour[];
+  /** How many points they copy. */
+  readonly points: number;
+}
+
+/**
+ * The holes that the detail at the end of `path` in `root` makes in an area put where the world is: a copy of the ink
+ * of all of a stroke, taken away; and, when its inside is all in the area (`inside`), a hole at its inside, placed
+ * where it is: the middle line of a filled stroke, or the contours of an area. An area that adds ink (made in a thick
+ * ink) makes a hole of that ink.
+ */
+export function detailHoles(root: Item, path: readonly number[], inside: boolean): DetailHoles {
+  let leaf = root;
+  for (const index of path) leaf = (leaf as Group).items[index] as Item;
+  const placed = transformAt(root, path);
+  const placedBy = (own: Transform | undefined): Transform | undefined =>
+    placed === undefined ? own : own === undefined ? placed : composeTransforms(placed, own);
+  let copies: InkCopy[] = [];
+  let contours: PlacedContour[] = [];
+  if (isArea(leaf)) {
+    const adds = areaCopies(root, path).filter((copy) => copy.add === true);
+    if (adds.length > 0) copies = adds.map(({ add: _, ...cut }) => cut);
+    else if (inside) {
+      contours = leaf.contours.map((contour) => {
+        const { transform, ...own } = contourPlace(leaf as Area, contour);
+        const t = placedBy(transform);
+        return { ...own, ...(t && { transform: t }) };
+      });
+    }
+  } else if (!isGroup(leaf)) {
+    const runs = leaf.sections.map((section, s) => ({ section: s, from: 0, to: section.points.length - 1 }));
+    copies = inkCopies(root, path, runs);
+    const fill = leaf.fill;
+    if (inside && fill !== undefined && fill.opacity > 0) {
+      const contour = insideContour(leaf.sections);
+      const t = placed;
+      if (contour !== null) contours = [{ ...contour, ...(t && { transform: t }) }];
+    }
+  }
+  const points = [...copies.map((copy) => copy.section.points.length), ...contours.map((contour) => contour.points.length)].reduce((a, b) => a + b, 0);
+  return { copies, contours, points };
+}
+
+/**
+ * The inside of a stroke as one contour: all the points of its sections, in order, as the inside is filled, measured
+ * from the anchor of its deepest section in its local units (exact differences of anchors, then floats: as precise as
+ * each section itself). `null` with fewer than 3 points.
+ */
+function insideContour(sections: readonly Section[]): PlacedContour | null {
+  const deepest = sections.reduce((a, b) => (b.zLevel > a.zLevel ? b : a));
+  const points = sections.flatMap((section) => {
+    const [dx, dy] = [sub(section.anchor.x, deepest.anchor.x), sub(section.anchor.y, deepest.anchor.y)].map((d) => toNumber(shift(d, deepest.zLevel))) as [number, number];
+    const k = 2 ** (deepest.zLevel - section.zLevel);
+    return section.points.map((p) => ({ x: dx + p.x * k, y: dy + p.y * k }));
+  });
+  return points.length < 3 ? null : { anchor: deepest.anchor, zLevel: deepest.zLevel, points };
 }
 
 /** Copies of ink placed where they are drawn, for an area put where the world is. */
