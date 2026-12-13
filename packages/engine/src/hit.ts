@@ -25,7 +25,7 @@ import { type Ink, type Item, mixInks, withTransform } from "./drawing";
 import { type Dyadic, add, compare, fromNumber, mul, neg, shift, sub, toNumber } from "./dyadic";
 import { coversScreen, fillOutline, insideFill, insidePolygons, selectDrawableFills, strokeRuns } from "./fill";
 import type { PathCommand } from "./outline";
-import { type PlacedSection, type SectionProjection, backgroundWidth, localPointOf, placedSections, sectionExtent } from "./placement";
+import { type PlacedCopy, type PlacedSection, type SectionProjection, backgroundWidth, localPointOf, placedSections, sectionExtent } from "./placement";
 import { DEFAULT_MAX_REACH_PIXELS, type DrawableSection, type SelectionOptions, drawableProjection, selectDrawableSections } from "./render";
 import type { LocalPoint } from "./stroke";
 import { turnedExactly } from "./transform";
@@ -104,15 +104,35 @@ function sectionHit(placed: PlacedSection, projection: SectionProjection, p: Scr
   return nearInk(placed.section.points, qx, qy, tolerance, limit);
 }
 
+/** Whether `p` on the screen is in the ink of a copy of ink, as it is drawn, however small. */
+function inCopy(placed: PlacedSection, camera: Camera, viewport: Viewport, p: ScreenPoint): boolean {
+  const [drawn] = selectDrawableSections([placed], camera, viewport, { minPixels: 0 });
+  if (drawn === undefined) return false;
+  return drawn.outline !== null ? insideOutline(drawn.outline, p) : drawn.projection !== null && sectionHit(placed, drawn.projection, p, 0, Infinity);
+}
+
+/**
+ * Whether `p` on the screen is inside a fill as it is drawn: inside its polygons of path commands (even-odd), and,
+ * for an area with copies of ink, in the ink of one that adds (if any does), in the ink of none that cuts.
+ */
+export function insideDrawnFill(commands: readonly PathCommand[], copies: readonly PlacedCopy[] | undefined, camera: Camera, viewport: Viewport, p: ScreenPoint): boolean {
+  if (!insideFill(commands, p)) return false;
+  if (copies === undefined) return true;
+  const adding = copies.filter((copy) => copy.add);
+  if (adding.length > 0 && !adding.some((copy) => inCopy(copy.placed, camera, viewport, p))) return false;
+  return !copies.some((copy) => !copy.add && inCopy(copy.placed, camera, viewport, p));
+}
+
 /**
  * Whether `p` is inside the fill of one of these placed sections' strokes, as it is drawn on the screen; a fill that
  * covers the whole screen is a background there, and does not count.
  */
 function insideAFill(sections: readonly PlacedSection[], camera: Camera, viewport: Viewport, p: ScreenPoint, options: SelectionOptions): boolean {
   return strokeRuns(sections).some((run) => {
-    if ((run[0] as PlacedSection).fill === undefined) return false;
+    const { fill, copies } = run[0] as PlacedSection;
+    if (fill === undefined) return false;
     const commands = fillOutline(run, camera, viewport, options.maxReachPixels ?? DEFAULT_MAX_REACH_PIXELS);
-    return insideFill(commands, p) && !coversScreen(commands, viewport);
+    return insideDrawnFill(commands, copies, camera, viewport, p) && !coversScreen(commands, viewport);
   });
 }
 
@@ -205,7 +225,7 @@ export function inkAt(items: readonly Item[], camera: Camera, viewport: Viewport
         }
       }
       const fill = fills.find((each) => each.owner === owner);
-      if (fill !== undefined && insideFill(fill.commands, p)) return fill.ink;
+      if (fill !== undefined && insideDrawnFill(fill.commands, fill.copies, camera, viewport, p)) return fill.ink;
     }
   }
   return null;

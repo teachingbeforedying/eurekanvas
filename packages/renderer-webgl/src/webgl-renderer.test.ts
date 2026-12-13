@@ -5,8 +5,10 @@ import {
   type Item,
   type PlacedStroke,
   type Scene,
+  type Section,
   type Viewport,
   StrokeRecorder,
+  applyTransform,
   createCamera,
   createTransform,
   fromNumber,
@@ -15,6 +17,7 @@ import {
   projectSection,
   localToScreen,
   selectDrawableSections,
+  toNumber,
   withFill,
   withInk,
   withPointInks,
@@ -337,5 +340,145 @@ describe("WebGLRenderer, keeping the ink on the graphics card", () => {
     each.render(sceneOf([still, growing]));
     each.render(sceneOf([still, growing]));
     expect(each.stats).toMatchObject({ meshes: 2, uploaded: 0 });
+  });
+});
+
+describe("WebGLRenderer, an area that takes away the ink of its borders", () => {
+  // a closed loop, its middle line the contour of the area
+  const LOOP: [number, number][] = [[-40, -30], [0, -45], [40, -30], [45, 10], [10, 40], [-35, 30], [-40, -30]];
+  const WIDTH = 6;
+  const loop = (ink: Ink = BLACK) => stroke(LOOP, WIDTH, ink);
+  /** The area inside the loop, with these copies (by default, of the whole loop; none with `null`). */
+  const filled = (border: PlacedStroke, copies: Area["copies"] | null = [{ section: border.sections[0] as Section }]): Area => ({
+    ...area([LOOP.slice(0, -1)], BLUE),
+    ...(copies !== null && { copies }),
+  });
+  /** Whether a point of the screen (default camera) is inside the middle line of the loop, even-odd. */
+  const insideLoop = (x: number, y: number): boolean => {
+    let inside = false;
+    for (let i = 0; i + 1 < LOOP.length; i++) {
+      const [[ax, ay], [bx, by]] = [LOOP[i] as [number, number], LOOP[i + 1] as [number, number]];
+      const [px, py] = [x - 100, y - 60];
+      if (ay > py !== by > py && px < ax + ((py - ay) * (bx - ax)) / (by - ay)) inside = !inside;
+    }
+    return inside;
+  };
+  /** The colour of each pixel of an image passing `keep` (its centre, in CSS pixels at ratio 1). */
+  const colours = (image: { width: number; height: number; data: Uint8Array | Uint8ClampedArray }, keep: (x: number, y: number) => boolean = () => true) => {
+    const found: [number, number, number][] = [];
+    for (let y = 0; y < image.height; y++) {
+      for (let x = 0; x < image.width; x++) {
+        if (!keep(x + 0.5, y + 0.5)) continue;
+        const i = (y * image.width + x) * 4;
+        found.push([image.data[i] as number, image.data[i + 1] as number, image.data[i + 2] as number]);
+      }
+    }
+    return found;
+  };
+  /** No page anywhere: black and blue only, mixed at their edge (any red or green is the white page). */
+  const noPage = (found: readonly (readonly number[])[]): void => {
+    expect(Math.max(...found.map(([r, g]) => Math.max(r as number, g as number)))).toBeLessThanOrEqual(1);
+  };
+
+  it("lets nothing of the page through, over its borders or under them, and does not cover them", () => {
+    const border = loop();
+    for (const items of [[border, filled(border)], [filled(border), border]]) {
+      const { image, at } = pixelsOf(sceneOf(items));
+      const inside = colours(image, insideLoop);
+      expect(inside.length).toBeGreaterThan(5000);
+      noPage(inside);
+      expectColour(at(120, 22), [0, 0, 0]); // on the middle line of the loop: all black, over the area or under it
+      expectColour(at(100, 60), [0, 0, 255]);
+    }
+    // exactly as if it were under its border: the copy covers what the ink covers, sample for sample
+    expect(pixelsOf(sceneOf([border, filled(border)])).image.data).toEqual(pixelsOf(sceneOf([filled(border, null), border])).image.data);
+    // without its copy, the area over its border covers half of its ink
+    const { at } = pixelsOf(sceneOf([border, filled(border, null)]));
+    expectColour(at(120, 23), [0, 0, 255], 40);
+  });
+
+  it("takes away the same ink with a copy in pieces as in one", () => {
+    const border = loop();
+    const section = border.sections[0] as Section;
+    const pieces = [{ section: { ...section, points: section.points.slice(0, 4) } }, { section: { ...section, points: section.points.slice(2) } }];
+    const whole = pixelsOf(sceneOf([border, filled(border)])).image.data;
+    expect(pixelsOf(sceneOf([border, filled(border, pieces)])).image.data).toEqual(whole);
+  });
+
+  it("lets a translucent border show the page, not the area", () => {
+    const ink: Ink = { color: "#000000", opacity: 0.5 };
+    const border = loop(ink);
+    const { image, at } = pixelsOf(sceneOf([filled(border), border]));
+    expectColour(at(120, 22), overWhite(ink));
+    // inside: between blue and the border over the page, nothing lighter (the page showing through)
+    for (const [r, g, b] of colours(image, insideLoop)) {
+      expect(Math.abs(r - g)).toBeLessThanOrEqual(1);
+      expect(Math.abs(b - (255 - (127 * r) / 128))).toBeLessThanOrEqual(4);
+    }
+  });
+
+  it("lets nothing of the page through however deep, however turned, with a copy put where its stroke is", () => {
+    const turn = createTransform({ angle: 30 });
+    const border = loop();
+    const section = border.sections[0] as Section;
+    // the inner edge of the ink, half way along the second side
+    const [mx, my] = [20, -37.5];
+    const length = Math.hypot(40, 15);
+    const edge = pt(mx - (15 / length) * (WIDTH / 2), my + (40 / length) * (WIDTH / 2));
+    const turned = (p: { x: number; y: number }) => {
+      const q = applyTransform(turn, pt(p.x, p.y));
+      return { x: toNumber(q.x), y: toNumber(q.y) };
+    };
+    const scenes: [string, Item[], { x: ReturnType<typeof fromNumber>; y: ReturnType<typeof fromNumber> }][] = [
+      ["as drawn", [border, filled(border)], edge],
+      ["in a turned group", [{ items: [border, filled(border)], transform: turn }], applyTransform(turn, edge)],
+      [
+        "its stroke in a turned group, the area not",
+        [{ items: [border], transform: turn }, { anchor: pt(0, 0), zLevel: 0, contours: [LOOP.slice(0, -1).map(([x, y]) => turned({ x, y }))], fill: BLUE, copies: [{ section, transform: turn }] }],
+        applyTransform(turn, edge),
+      ],
+    ];
+    for (const [name, items, center] of scenes) {
+      for (const zLevel of [0, 8, 20]) {
+        const camera = createCamera({ center, zLevel });
+        const found = colours(pixelsOf(sceneOf(items, {}, camera)).image, zLevel === 0 ? (x, y) => Math.hypot(x - 100, y - 60) < 3 : undefined);
+        noPage(found);
+        if (zLevel > 0) {
+          expect(found.some(([, , b]) => b < 10), `${name} at ${zLevel}: some ink`).toBe(true);
+          expect(found.some(([, , b]) => b > 245), `${name} at ${zLevel}: some area`).toBe(true);
+        }
+      }
+    }
+  });
+
+  it("takes away the ink of a stroke whose ink changes along it, in the pieces it is drawn with", () => {
+    // a zigzag swelling and thinning, its ink going from black to navy, over the area under it
+    const points: [number, number, number][] = [[-80, -30, 20], [-50, 30, 30], [-20, -30, 16], [10, 30, 40], [40, -30, 12], [70, 30, 24]];
+    const recorder = new StrokeRecorder();
+    for (const [x, y, width] of points) recorder.addPoint(pt(x, y), 0, width);
+    const inks = points.map((_, k) => mixInks(BLACK, { color: "#000080", opacity: 1 }, k / 5));
+    const border = withPointInks(withInk(recorder.stroke, BLACK), [inks]);
+    const contour = [...points.map(([x, y]) => [x, y] as [number, number]), [70, 60] as [number, number], [-80, 60] as [number, number]];
+    const under = area([contour], BLUE);
+    const over: Area = { ...under, copies: [{ section: border.sections[0] as Section, inks }] };
+    const camera = createCamera({ center: pt(-50, 30) });
+    const { image } = pixelsOf(sceneOf([border, over], {}, camera));
+    expect(image.data).toEqual(pixelsOf(sceneOf([under, border], {}, camera)).image.data);
+  });
+
+  it("is only where a copy that adds is, inside its contours", () => {
+    const band = stroke([[-80, 0], [80, 0]], 10).sections[0] as Section;
+    const square = { ...area([[[-40, -30], [40, -30], [40, 30], [-40, 30]]], BLUE), copies: [{ section: band, add: true as const }] };
+    const { at } = pixelsOf(sceneOf([square]));
+    expectColour(at(100, 60), [0, 0, 255]);
+    expectColour(at(100, 70), [255, 255, 255]); // in the contour, out of the copy
+    expectColour(at(50, 60), [255, 255, 255]); // in the copy, out of the contour
+    // and nothing painted twice where its copies overlap
+    const ink: Ink = { color: "#0000ff", opacity: 0.5 };
+    const twice = { ...square, fill: ink, copies: [{ section: band, add: true as const }, { section: band, add: true as const }] };
+    expectColour(pixelsOf(sceneOf([twice])).at(100, 60), overWhite(ink));
+    // nothing left of its even-odd rule for what comes after
+    const after = pixelsOf(sceneOf([square, area([[[-60, -50], [60, -50], [60, 50], [-60, 50]]], RED)]));
+    expectColour(after.at(100, 70), [255, 0, 0]);
   });
 });

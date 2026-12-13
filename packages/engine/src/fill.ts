@@ -13,7 +13,7 @@ import { type Dyadic, compare, fromNumber, mul, quotient, sub, toNumber } from "
 import type { Ink } from "./drawing";
 import { type Exact, SCREEN_MARGIN, exactMapping } from "./far";
 import type { PathCommand } from "./outline";
-import { type PlacedSection, projectSection, sectionScale } from "./placement";
+import { type PlacedCopy, type PlacedSection, projectSection, sectionScale } from "./placement";
 import { DEFAULT_MAX_REACH_PIXELS } from "./render";
 import type { LocalPoint } from "./stroke";
 
@@ -28,6 +28,8 @@ export interface DrawableFill {
   readonly background: boolean;
   /** Where the first section of its stroke is among the sections given: it is drawn just before it. */
   readonly first: number;
+  /** The copies of ink of an area (see `InkCopy`): not filled under those that cut, filled only under those that add. */
+  readonly copies?: readonly PlacedCopy[];
 }
 
 /** The points of a stroke's sections, in order (the first point of a section after the first is the end of the one before, again). */
@@ -194,7 +196,8 @@ export function selectDrawableFills(sections: readonly PlacedSection[], camera: 
     const fill = (run[0] as PlacedSection).fill;
     if (fill !== undefined) {
       const commands = fillOutline(run, camera, viewport, maxReachPixels);
-      if (commands.length > 0) fills.push({ owner: (run[0] as PlacedSection).owner, ink: fill, commands, background: coversScreen(commands, viewport), first });
+      const { owner, copies } = run[0] as PlacedSection;
+      if (commands.length > 0) fills.push({ owner, ink: fill, commands, background: coversScreen(commands, viewport), first, ...(copies && { copies }) });
     }
     first += run.length;
   }

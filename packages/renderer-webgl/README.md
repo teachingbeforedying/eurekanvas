@@ -26,6 +26,11 @@ bucket), `drawnSections`, `busy` and `stats`:
   each covering the ones before, in one call (each vertex carries its paint). The high bit fills insides by the
   even-odd rule. Only translucent paints are blended: an opaque one covers every sample it touches, which is about
   three times as fast where much ink overlaps;
+- an area with copies of ink (the ink of its borders, see the engine's `InkCopy`) sets the even-odd bit under its
+  contours, clears it under each copy that cuts, then paints where it is still set (or only under the copies that
+  add, if it has some). A copy is drawn from the very triangles of its stroke (the same points, the same level, the
+  same pieces when the ink changes along it, the same matrix), so the area meets the stroke sample for sample: no
+  page between them, and nothing of the area under a translucent stroke;
 - the selected ink gets a ring of the selection colour, under the first selected stroke.
 
 Then come the marks (`marks.ts`), in pixels of the screen: what a fill would fill, the frames of the selection and of

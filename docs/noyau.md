@@ -1228,3 +1228,63 @@ Fait. Les mesures avant et après sont prises dans les mêmes conditions : le de
   - Tout au fond d'un zoom, un trait en dégradé très large peut coûter une dizaine de millisecondes à recalculer d'un coup, ses pièces étant encore des capsules.
   - Pendant le zoom, une image de l'appli est montée à 33 ms alors que tous les rendus restaient sous 16 ms. C'est peut-être l'enregistrement automatique du gros dessin, mais ce n'est pas vérifié.
 
+## Le seau, étape B2 : décisions (2026-12-13)
+
+Le but, décidé avant (« Le seau, étape B : décisions », révisé le 2026-12-13) : la zone s'arrête **au bord de l'encre** de ses traits, opaques comme translucides, avec une jointure parfaite en WebGL, à tout niveau de zoom. Il faut pour cela que la zone et l'encre aient exactement le même bord, c'est-à-dire les mêmes triangles.
+
+Ses décisions :
+- **Une copie de l'encre, pas des arcs** (révise « Format : des arcs ») :
+  - la zone garde son contour au milieu des traits (B1) ;
+  - elle emporte une copie des points de ses bords (positions, épaisseurs, avec l'ancre et le niveau de leur section), et elle retire l'encre de cette copie.
+  
+  Le rendu découpe la copie comme le trait (`strokePolygons`, même niveau, mêmes points) : ce sont les mêmes triangles, donc pas de liseré, et rien sous un trait translucide. Avec des arcs, les cordes de la zone et celles de l'encre ne seraient pas tombées aux mêmes points : un sous-point sur 8 aurait montré la page au bord, ou la zone serait passée 1/8 px sous l'encre. Et le bord exact d'une union de capsules aurait été plus dur à calculer.
+- **Juste au-dessus de sa couleur** : la zone va au-dessus de ce qui lui donne sa couleur, sous ses détails. Ses bords peuvent être au-dessus ou en dessous d'elle, puisque leur encre est retirée. Les contradictions de B1 (un bord dessiné sous la couleur, un détail hors du groupe) ne retombent donc plus sur le contour en pixels.
+- **Le morceau qui la borde** : de chaque trait, la zone copie les points qui la longent, plus quelques-uns de chaque côté pour que l'encre retirée dépasse les jonctions. Un long trait qui ne la borde que sur 20 points ajoute environ 1 Ko (un trait de 240 points en ajouterait 17). Dans le dessin de référence, une zone de 4 Ko passerait à 5 à 21 Ko selon ses bords.
+
+Déjà décidé, et fait dans B2 :
+- **Les zones bordées par ce qui leur donne leur couleur**, qui restaient en pixels en B1 :
+  - un clic dans un trait rempli : la zone suit le bord intérieur de son encre ;
+  - un clic dans une zone entourée de la page : la zone reprend son contour ;
+  - un clic dans l'encre d'un trait épais : la zone est une copie de cette encre, moins celle des traits qui la croisent.
+  
+  Toutes deviennent exactes, sans liseré.
+- **Le format version 5** :
+  - chaque contour a sa propre ancre et son propre niveau ;
+  - les copies d'encre, retirées ou ajoutées ;
+  - le drapeau de zone infinie (pour A3).
+  
+  Les versions 1 à 4 se lisent toujours.
+
+Choix faits sans lui, sauf objection :
+- les zones déjà faites (format 4, jusqu'au milieu des traits) restent telles quelles : une zone ne connaît pas ses bords ;
+- l'aperçu montre la zone exacte, comme en B1 ;
+- si le contour exact n'explique pas les pixels, le repli garde le contour en pixels, comme en B1.
+
+
+## Le seau, étape B2a : la copie de l'encre dans le moteur et le rendu (2026-12-13)
+
+Fait (le seau ne fait pas encore de copies : c'est B2b) :
+- **Le modèle** (`drawing.ts`) : une zone peut porter des copies d'encre (`InkCopy`). Une copie est une suite de points d'une section d'un trait, tels quels, avec l'ancre et le niveau de cette section, donc son premier point n'est pas à son ancre. Elle peut aussi porter :
+  - l'encre de chaque point, quand celle du trait change le long de lui ;
+  - `add`, si elle ajoute au lieu de retirer ;
+  - une transformation, si le trait n'est pas placé comme la zone.
+  
+  Un contour peut avoir sa propre ancre et son propre niveau (`PlacedContour`).
+- **Le format version 5** (`docs/drawing-format.md`) : `area.copies`, les contours en objet `{ anchor, zLevel, points }`. La lecture est stricte, et la version 4 se lit toujours (elle ignore `copies`, et refuse un contour en objet). Le drapeau de la zone infinie viendra avec A3.
+- **Le placement** : les copies ne sont pas des sections du dessin. Le premier contour placé d'une zone les porte (`PlacedSection.copies`), placées par la transformation de la zone puis la leur, et `DrawableFill.copies` les passe au rendu.
+- **Le clic et la pipette** (`insideDrawnFill`) : un point est dans la zone s'il est dans ses contours, dans l'encre d'une copie qui ajoute (s'il y en a une), et hors de l'encre de toute copie qui retire. Le rectangle et le fond regardent toujours les seuls contours : une copie qui retire est sous l'encre d'un trait, et ce qu'elle retire est déjà pris par lui.
+- **Le rendu** : le pair-impair se fait en gestes (`invertParity`, `clearParity`, `coverParity`). Une zone avec des copies :
+  1. inverse le bit sous ses contours ;
+  2. l'efface sous chaque copie qui retire, avec les triangles et la matrice mêmes du trait (ses morceaux, quand son encre change) ;
+  3. peint là où il reste, ou seulement sous les copies qui ajoutent, puis l'efface partout.
+
+Vérifié dans le Chromium des tests :
+- une zone au-dessus de son bord, avec la copie, donne la même image, octet pour octet, qu'au-dessous sans copie ;
+- c'est vrai aussi pour un zigzag en dégradé qui s'épaissit et s'amincit (sans ses morceaux, la copie laissait 12 octets d'écart) ;
+- pas un pixel de page dans la zone, à 1 et zoomé 2⁸ et 2²⁰ fois, dans un groupe tourné, et avec le trait dans un groupe tourné mais pas la zone ;
+- sous un trait translucide, on voit la page à travers le trait, pas la zone ;
+- une copie coupée en deux morceaux qui se chevauchent retire la même encre qu'une copie d'un seul tenant.
+
+Le contrôle par mutation attrape tout, sauf une mutation : donner aux copies la taille minimale des traits. Elle ne change rien tant que la copie n'est pas plus petite qu'un pixel.
+
+Pendant un zoom, le trait et sa copie peuvent être dessinés à deux niveaux voisins différents. Ils sont faits dans les mêmes images, donc en général au même niveau, et le bon niveau arrive en quelques images.

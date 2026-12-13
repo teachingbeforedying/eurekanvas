@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   type Area,
+  type AreaPoint,
   type Camera,
   type Scene,
   type ScreenPoint,
@@ -98,7 +99,7 @@ describe("the bucket (².F, the second fill tool)", () => {
     expect(area.fill).toEqual(yellow);
     expect(area.contours).toHaveLength(1);
     // the inside of the outline, from 42 to 97 (56 pixels), its corners cut by half a pixel
-    const xs = (area.contours[0] as Area["contours"][number]).map((p) => onScreen(editor, area, p).x);
+    const xs = (area.contours[0] as readonly AreaPoint[]).map((p) => onScreen(editor, area, p).x);
     expect(Math.min(...xs)).toBeCloseTo(42, 9);
     expect(Math.max(...xs)).toBeCloseTo(98, 9);
     editor.undo();
@@ -111,7 +112,7 @@ describe("the bucket (².F, the second fill tool)", () => {
     expect(click(editor, { x: 70, y: 60 })?.kind).toBe("bucket");
     const area = editor.items[0] as Area;
     expect(area.zLevel).toBe(200);
-    for (const p of area.contours[0] as Area["contours"][number]) {
+    for (const p of area.contours[0] as readonly AreaPoint[]) {
       const seen = onScreen(editor, area, p);
       // on the middles of the edges of the pixels inside the outline
       expect(seen.x).toBeGreaterThan(41.9);
@@ -263,7 +264,7 @@ describe("the bucket (².F, the second fill tool)", () => {
     // the screen: around the middle of the view, in its units
     const contours = (editor.items[0] as Area).contours;
     expect(contours).toHaveLength(1);
-    const corners = (contours[0] as Area["contours"][number]).map(({ x, y }) => `${x.toFixed(6)} ${y.toFixed(6)}`).sort();
+    const corners = (contours[0] as readonly AreaPoint[]).map(({ x, y }) => `${x.toFixed(6)} ${y.toFixed(6)}`).sort();
     const expected = [[-100, -60], [100, -60], [100, 60], [-100, 60]];
     expect(corners).toEqual(expected.map(([x, y]) => `${(x as number).toFixed(6)} ${(y as number).toFixed(6)}`).sort());
   });

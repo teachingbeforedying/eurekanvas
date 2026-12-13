@@ -228,7 +228,8 @@ export function fanTriangles(polygons: Iterable<readonly { readonly x: number; r
  * does not have the number of the object yet, and gives it that number, so that every sample of an object is painted
  * once, however many of its shapes overlap there (a translucent stroke does not get darker where its pieces
  * overlap; of the pieces of a gradient drawn from the last, the last wins). The high bit is the even-odd rule:
- * `evenOdd` inverts it under each triangle of a fan, then paints where it is set and clears it.
+ * `evenOdd` inverts it under each triangle of a fan, then paints where it is set and clears it; between the two, an
+ * area clears it under the ink of its borders (`clearParity`), so as not to paint there.
  *
  * Triangles are given either as numbers, sent to the card for each call (what changes from an image to the next), or
  * as a `Mesh` kept on it.
@@ -517,23 +518,44 @@ export class Painter {
     this.draw(triangles);
   }
 
+  /** Sets the stencil to change the bit of the even-odd rule only, painting or not, unless it is set already. */
+  private parity(state: "invert" | "clear" | "cover"): void {
+    if (state === this.stencilState) return;
+    this.stencilState = state;
+    const gl = this.gl;
+    const covering = state === "cover";
+    gl.colorMask(covering, covering, covering, covering);
+    gl.stencilMask(PARITY_BIT);
+    gl.stencilFunc(covering ? gl.EQUAL : gl.ALWAYS, PARITY_BIT, PARITY_BIT);
+    gl.stencilOp(gl.KEEP, gl.KEEP, state === "invert" ? gl.INVERT : gl.ZERO);
+  }
+
+  /** Inverts the bit of the even-odd rule under each triangle, without painting. */
+  invertParity(triangles: Float32Array | Mesh): void {
+    this.parity("invert");
+    this.draw(triangles);
+  }
+
+  /** Clears the bit of the even-odd rule under the triangles, without painting. */
+  clearParity(triangles: Float32Array | Mesh): void {
+    this.parity("clear");
+    this.draw(triangles);
+  }
+
+  /** Paints under the triangles where the bit of the even-odd rule is set, and clears it: each sample once. */
+  coverParity(triangles: Float32Array | Mesh, paint: Paint): void {
+    this.parity("cover");
+    this.setPaint(paint);
+    this.draw(triangles);
+  }
+
   /**
    * Paints the inside of polygons by the even-odd rule: `fans` are the triangles of a fan from the first corner of each
    * polygon, whatever its shape, and `box` a rectangle around them all, as two triangles.
    */
   evenOdd(fans: Float32Array, box: Float32Array, paint: Paint): void {
-    const gl = this.gl;
-    this.stencilState = "";
-    gl.colorMask(false, false, false, false);
-    gl.stencilMask(PARITY_BIT);
-    gl.stencilFunc(gl.ALWAYS, 0, 0xff);
-    gl.stencilOp(gl.KEEP, gl.KEEP, gl.INVERT);
-    this.draw(fans);
-    gl.colorMask(true, true, true, true);
-    gl.stencilFunc(gl.EQUAL, PARITY_BIT, PARITY_BIT);
-    gl.stencilOp(gl.KEEP, gl.KEEP, gl.ZERO);
-    this.setPaint(paint);
-    this.draw(box);
+    this.invertParity(fans);
+    this.coverParity(box, paint);
   }
 
   /** The image, one sample a pixel, in the buffer that `show` and `read` take it from. */

@@ -1,10 +1,10 @@
 import { type Camera, type Point, createCamera } from "./camera";
 import { dyadicFromString, dyadicToString } from "./dyadic";
-import { STROKE_FORMAT, type Stroke, type StrokeJSON, strokeFromJSON, strokeToJSON } from "./stroke";
+import { type LocalPoint, STROKE_FORMAT, type Section, type Stroke, type StrokeJSON, strokeFromJSON, strokeToJSON } from "./stroke";
 import { type Transform, createTransform } from "./transform";
 
 export const DRAWING_FORMAT = "eurekanvas/drawing";
-export const DRAWING_FORMAT_VERSION = 4;
+export const DRAWING_FORMAT_VERSION = 5;
 
 /** Objects handled as one: a group has at least one object, and groups can be nested. */
 export interface Group {
@@ -112,20 +112,56 @@ export interface AreaPoint {
   readonly y: number;
 }
 
+/** A contour of an area measured from its own anchor, at its own level, instead of those of its area. */
+export interface PlacedContour {
+  readonly anchor: Point;
+  /** Integer. */
+  readonly zLevel: number;
+  /** At least 3 points, finite. */
+  readonly points: readonly AreaPoint[];
+}
+
+/** A contour of an area: its points, from the anchor of its area at its level, or from its own (`PlacedContour`). */
+export type AreaContour = readonly AreaPoint[] | PlacedContour;
+
+/**
+ * A copy of a piece of the ink of a stroke, carried by an area: the area does not paint under it (`add` absent), or
+ * paints only under the copies that add (`add`), so that its edge is exactly the edge of that ink, at any depth. Its
+ * section is a run of points of a section of the stroke, as they are, from the same anchor at the same level (so its
+ * first point is not at its anchor); drawn from the same numbers, the copy covers exactly what the stroke covers.
+ */
+export interface InkCopy {
+  readonly section: Section;
+  /** The ink of each point, when the ink of the stroke changes along it: it decides how its ink is cut into pieces. */
+  readonly inks?: readonly Ink[];
+  /** The area is only where a copy that adds is (and in its contours), instead of not where this one is. */
+  readonly add?: true;
+  /** Where the copy is put, inside the area: where the stroke was put, when it was not put as the area is. */
+  readonly transform?: Transform;
+}
+
 /**
  * An area: a zone filled with one ink, without a line (what the bucket makes). Its contours are closed polygons, each
  * closed from its last point to its first; a point is inside when a ray from it crosses them an odd number of times
  * (even-odd), so a contour inside another makes a hole. Like a section, its points are small floats from an exact
- * anchor, in local units of `2^-zLevel` world units; its transform places it.
+ * anchor, in local units of `2^-zLevel` world units; its transform places it. Its copies of ink (`InkCopy`) take the
+ * ink of its borders away from it.
  */
 export interface Area {
   readonly anchor: Point;
   /** Integer. */
   readonly zLevel: number;
   /** At least one contour, each of at least 3 points, finite. */
-  readonly contours: readonly (readonly AreaPoint[])[];
+  readonly contours: readonly AreaContour[];
   readonly fill: Ink;
+  /** Never empty when present. */
+  readonly copies?: readonly InkCopy[];
   readonly transform?: Transform;
+}
+
+/** The points of a contour, and where they are measured from. */
+export function contourPlace(area: Area, contour: AreaContour): PlacedContour {
+  return "points" in contour ? contour : { anchor: area.anchor, zLevel: area.zLevel, points: contour };
 }
 
 /** An object of a drawing: a stroke, an area, or a group of objects. */
@@ -175,6 +211,22 @@ export interface TransformJSON {
 /** Where the ink of a stroke changes: `[section, point, color, opacity]`, from that point on. */
 export type InkChangeJSON = readonly [number, number, string, number];
 
+/** A contour of an area: its points `[x, y]`, or the same with its own anchor and level. */
+export type AreaContourJSON =
+  | readonly (readonly [number, number])[]
+  | { readonly anchor: { readonly x: string; readonly y: string }; readonly zLevel: number; readonly points: readonly (readonly [number, number])[] };
+
+/** A copy of ink carried by an area (`InkCopy`): where its ink changes is `[point, color, opacity]`, from that point on. */
+export interface InkCopyJSON {
+  readonly anchor: { readonly x: string; readonly y: string };
+  readonly zLevel: number;
+  /** Each point is `[x, y, width]`. */
+  readonly points: readonly (readonly [number, number, number])[];
+  readonly inks?: readonly (readonly [number, string, number])[];
+  readonly add?: true;
+  readonly transform?: TransformJSON;
+}
+
 /**
  * The plain-data form of an object: a stroke document with its ink (and where it changes along the stroke), an area,
  * or a group, any of them with an optional transform.
@@ -190,8 +242,8 @@ export type ItemJSON = (
       readonly area: {
         readonly anchor: { readonly x: string; readonly y: string };
         readonly zLevel: number;
-        /** Each point is `[x, y]`. */
-        readonly contours: readonly (readonly (readonly [number, number])[])[];
+        readonly contours: readonly AreaContourJSON[];
+        readonly copies?: readonly InkCopyJSON[];
       };
       readonly fill: { readonly color: string; readonly opacity: number };
     }
@@ -222,17 +274,42 @@ function pointToJSON(p: Point): { x: string; y: string } {
   return { x: dyadicToString(p.x), y: dyadicToString(p.y) };
 }
 
+function transformToJSON(t: Transform): TransformJSON {
+  const { zLevel, factor, angle, mirror } = t;
+  return { origin: pointToJSON(t.origin), position: pointToJSON(t.position), zLevel, factor, angle, mirror };
+}
+
+const pairs = (points: readonly AreaPoint[]): (readonly [number, number])[] => points.map((p): readonly [number, number] => [p.x, p.y]);
+
+function copyToJSON(copy: InkCopy): InkCopyJSON {
+  const { section, inks, add, transform } = copy;
+  let json: InkCopyJSON = {
+    anchor: pointToJSON(section.anchor),
+    zLevel: section.zLevel,
+    points: section.points.map((p): readonly [number, number, number] => [p.x, p.y, p.width]),
+  };
+  if (inks !== undefined) {
+    const changes: (readonly [number, string, number])[] = [];
+    inks.forEach((ink, p) => {
+      if (p === 0 || !sameInk(ink, inks[p - 1] as Ink)) changes.push([p, ink.color, ink.opacity]);
+    });
+    json = { ...json, inks: changes };
+  }
+  if (add === true) json = { ...json, add };
+  return transform === undefined ? json : { ...json, transform: transformToJSON(transform) };
+}
+
 function itemToJSON(item: Item): ItemJSON {
   let json: ItemJSON;
   if (isGroup(item)) {
     json = { group: item.items.map(itemToJSON) };
   } else if (isArea(item)) {
+    const contours = item.contours.map((contour): AreaContourJSON =>
+      "points" in contour ? { anchor: pointToJSON(contour.anchor), zLevel: contour.zLevel, points: pairs(contour.points) } : pairs(contour),
+    );
+    const copies = item.copies === undefined ? {} : { copies: item.copies.map(copyToJSON) };
     json = {
-      area: {
-        anchor: pointToJSON(item.anchor),
-        zLevel: item.zLevel,
-        contours: item.contours.map((contour) => contour.map((p): readonly [number, number] => [p.x, p.y])),
-      },
+      area: { anchor: pointToJSON(item.anchor), zLevel: item.zLevel, contours, ...copies },
       fill: { color: item.fill.color, opacity: item.fill.opacity },
     };
   } else {
@@ -251,10 +328,7 @@ function itemToJSON(item: Item): ItemJSON {
     }
     if (item.fill !== undefined) json = { ...json, fill: { color: item.fill.color, opacity: item.fill.opacity } };
   }
-  const t = item.transform;
-  if (t === undefined) return json;
-  const { zLevel, factor, angle, mirror } = t;
-  return { ...json, transform: { origin: pointToJSON(t.origin), position: pointToJSON(t.position), zLevel, factor, angle, mirror } };
+  return item.transform === undefined ? json : { ...json, transform: transformToJSON(item.transform) };
 }
 
 export function drawingToJSON(drawing: Drawing): DrawingJSON {
@@ -338,25 +412,81 @@ function readInks(stroke: Stroke, raw: unknown, name: string): PlacedStroke {
   return withPointInks(withInk(stroke, ink), inks);
 }
 
-/** An area: `{ "area": { "anchor", "zLevel", "contours" }, "fill" }`. */
-function readArea(raw: Record<string, unknown>, name: string): Area {
+function readLevel(raw: unknown, name: string): number {
+  if (typeof raw !== "number" || !Number.isInteger(raw)) fail(`${name} needs an integer zLevel`);
+  return raw;
+}
+
+/** The points of a contour: at least 3, each `[x, y]`, finite. */
+function readContourPoints(raw: unknown, name: string): AreaPoint[] {
+  if (!Array.isArray(raw) || raw.length < 3) fail(`${name} needs at least 3 points`);
+  return (raw as unknown[]).map((point, p) => {
+    if (!Array.isArray(point) || point.length !== 2 || !point.every((value) => typeof value === "number" && Number.isFinite(value))) {
+      fail(`point ${p} of ${name} must be [x, y], finite numbers`);
+    }
+    return { x: point[0] as number, y: point[1] as number };
+  });
+}
+
+/** A contour: `[[x, y], ...]`, or `{ "anchor", "zLevel", "points" }` (version 5). */
+function readContour(raw: unknown, name: string, version: number): AreaContour {
+  if (!isRecord(raw) || version < 5) return readContourPoints(raw, name);
+  return { anchor: readPoint(raw["anchor"], `the anchor of ${name}`), zLevel: readLevel(raw["zLevel"], name), points: readContourPoints(raw["points"], name) };
+}
+
+/** A copy of ink: `{ "anchor", "zLevel", "points", "inks"?, "add"?, "transform"? }`. */
+function readCopy(raw: unknown, name: string): InkCopy {
+  if (!isRecord(raw)) fail(`${name} must be an object`);
+  const anchor = readPoint(raw["anchor"], `the anchor of ${name}`);
+  const zLevel = readLevel(raw["zLevel"], name);
+  const rawPoints = raw["points"];
+  if (!Array.isArray(rawPoints) || rawPoints.length === 0) fail(`${name} needs at least one point`);
+  const points = (rawPoints as unknown[]).map((point, p): LocalPoint => {
+    const [x, y, width] = Array.isArray(point) && point.length === 3 ? (point as unknown[]) : [];
+    if (typeof x !== "number" || typeof y !== "number" || typeof width !== "number" || ![x, y, width].every(Number.isFinite) || width <= 0) {
+      fail(`point ${p} of ${name} must be [x, y, width], finite, with a positive width`);
+    }
+    return { x, y, width };
+  });
+  let copy: InkCopy = { section: { anchor, zLevel, points } };
+  const rawInks = raw["inks"];
+  if (rawInks !== undefined) {
+    if (!Array.isArray(rawInks) || rawInks.length === 0) fail(`the inks of ${name} must be a non-empty array`);
+    const inks: Ink[] = [];
+    (rawInks as unknown[]).forEach((change, k) => {
+      const where = `change ${k} of the inks of ${name}`;
+      const [point, color, opacity] = Array.isArray(change) && change.length === 3 ? (change as unknown[]) : [];
+      // the first at point 0, each after the one before, on a point of the copy
+      const after = k === 0 ? point === 0 : Number.isInteger(point) && (point as number) >= inks.length;
+      if (!after || (point as number) >= points.length) fail(`${where} must be [point, color, opacity], from point 0, each after the one before`);
+      if (!isInkColor(color)) fail(`${where} needs a color "#rrggbb" or "transparent"`);
+      if (!isOpacity(opacity)) fail(`${where} needs an opacity from 0 to 1`);
+      while (inks.length < (point as number)) inks.push(inks[inks.length - 1] as Ink);
+      inks.push({ color: color.toLowerCase(), opacity });
+    });
+    while (inks.length < points.length) inks.push(inks[inks.length - 1] as Ink);
+    copy = { ...copy, inks };
+  }
+  const add = raw["add"];
+  if (add !== undefined && add !== true) fail(`the add of ${name} must be true, or absent`);
+  if (add === true) copy = { ...copy, add };
+  return raw["transform"] === undefined ? copy : { ...copy, transform: readTransform(raw["transform"], name) };
+}
+
+/** An area: `{ "area": { "anchor", "zLevel", "contours", "copies"? }, "fill" }`. */
+function readArea(raw: Record<string, unknown>, name: string, version: number): Area {
   const area = raw["area"];
   if (!isRecord(area)) fail(`the area of ${name} must be an object`);
   const anchor = readPoint(area["anchor"], `the anchor of ${name}`);
-  const zLevel = area["zLevel"];
-  if (typeof zLevel !== "number" || !Number.isInteger(zLevel)) fail(`${name} needs an integer zLevel`);
+  const zLevel = readLevel(area["zLevel"], name);
   const contours = area["contours"];
   if (!Array.isArray(contours) || contours.length === 0) fail(`${name} needs at least one contour`);
-  const read = (contours as unknown[]).map((contour, c) => {
-    if (!Array.isArray(contour) || contour.length < 3) fail(`contour ${c} of ${name} needs at least 3 points`);
-    return (contour as unknown[]).map((point, p) => {
-      if (!Array.isArray(point) || point.length !== 2 || !point.every((value) => typeof value === "number" && Number.isFinite(value))) {
-        fail(`point ${p} of contour ${c} of ${name} must be [x, y], finite numbers`);
-      }
-      return { x: point[0] as number, y: point[1] as number };
-    });
-  });
-  return { anchor, zLevel, contours: read, fill: readFill(raw["fill"], name) };
+  const read = (contours as unknown[]).map((contour, c) => readContour(contour, `contour ${c} of ${name}`, version));
+  const result: Area = { anchor, zLevel, contours: read, fill: readFill(raw["fill"], name) };
+  const copies = area["copies"];
+  if (copies === undefined || version < 5) return result;
+  if (!Array.isArray(copies) || copies.length === 0) fail(`the copies of ${name} must be a non-empty array`);
+  return { ...result, copies: (copies as unknown[]).map((copy, k) => readCopy(copy, `copy ${k} of ${name}`)) };
 }
 
 function readPoint(raw: unknown, name: string): Point {
@@ -380,22 +510,23 @@ function readTransform(raw: unknown, name: string): Transform {
  * A stroke document has a `format`; an area has an `area`, a group has a `group`, and neither has a `format`. Any may
  * have a `transform`.
  */
-function readItem(raw: unknown, name: string): Item {
+function readItem(raw: unknown, name: string, version: number): Item {
   let item: Item;
   if (isRecord(raw) && raw["format"] !== STROKE_FORMAT && "area" in raw) {
-    item = readArea(raw, name);
+    item = readArea(raw, name, version);
   } else if (!isRecord(raw) || raw["format"] === STROKE_FORMAT || !("group" in raw)) {
     item = readStroke(raw, name);
   } else {
     const members = raw["group"];
     if (!Array.isArray(members) || members.length === 0) fail(`${name} must be a group of at least one object`);
-    item = { items: (members as unknown[]).map((member, index) => readItem(member, `${name}.${index}`)) };
+    item = { items: (members as unknown[]).map((member, index) => readItem(member, `${name}.${index}`, version)) };
   }
   return isRecord(raw) && raw["transform"] !== undefined ? withTransform(item, readTransform(raw["transform"], name)) : item;
 }
 
 /**
- * Reads the plain-data form (for instance the result of `JSON.parse`), in version 4, 3 (without areas), 2 (without
+ * Reads the plain-data form (for instance the result of `JSON.parse`), in version 5, 4 (areas without copies of
+ * ink, every contour from the anchor of its area), 3 (without areas), 2 (without
  * transforms) or 1, whose strokes become objects of their own. Strict: anything that does not match the format throws a
  * `SyntaxError`. Unknown extra fields are ignored.
  */
@@ -403,7 +534,7 @@ export function drawingFromJSON(json: unknown): Drawing {
   if (!isRecord(json)) fail("expected an object");
   if (json["format"] !== DRAWING_FORMAT) fail(`format must be "${DRAWING_FORMAT}"`);
   const version = json["version"];
-  if (version !== 1 && version !== 2 && version !== 3 && version !== 4) fail(`unsupported version ${String(version)}`);
+  if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5) fail(`unsupported version ${String(version)}`);
 
   const view = json["view"];
   if (!isRecord(view)) fail("view must be an object");
@@ -430,7 +561,7 @@ export function drawingFromJSON(json: unknown): Drawing {
   } else {
     const rawItems = json["items"];
     if (!Array.isArray(rawItems)) fail("items must be an array");
-    items = (rawItems as unknown[]).map((raw, index) => readItem(raw, `item ${index}`));
+    items = (rawItems as unknown[]).map((raw, index) => readItem(raw, `item ${index}`, version));
   }
 
   const exactCenter = { x: dyadicFromString(center["x"]), y: dyadicFromString(center["y"]) };

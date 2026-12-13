@@ -11,7 +11,7 @@
  */
 
 import { type Camera, type Point, type ScreenPoint, type Turn, type Viewport, turnOf, turned, worldToScreen } from "./camera";
-import { type Area, DEFAULT_INK, type Ink, type Item, isArea, isGroup } from "./drawing";
+import { type Area, DEFAULT_INK, type Ink, type Item, contourPlace, isArea, isGroup } from "./drawing";
 import { add, equals, fromNumber, mul, neg, shift, sub, toNumber } from "./dyadic";
 import type { Section } from "./stroke";
 import { type Transform, applyTransform, composeTransforms } from "./transform";
@@ -40,21 +40,36 @@ export interface PlacedSection {
    * only the inside of its area (`fill`), with the other contours of the same owner.
    */
   readonly area?: true;
+  /** On the first contour of an area: its copies of ink (`InkCopy`), placed. */
+  readonly copies?: readonly PlacedCopy[];
+}
+
+/** A copy of ink of an area, placed where it is drawn: a section without ink of its own, and whether it adds. */
+export interface PlacedCopy {
+  readonly placed: PlacedSection;
+  readonly add: boolean;
 }
 
 /** The ink of the line of an area's contour: none. */
 export const NO_LINE: Ink = { color: "transparent", opacity: 0 };
 
+// An area is immutable, so its contours as sections can be remembered for as long as it lives.
+const contoursOf = new WeakMap<Area, Section[]>();
+
 /**
- * The contours of an area as sections, from its anchor at its level: each closed by its first point again, without
- * thickness. They do not start at their anchor, unlike the sections of a stroke.
+ * The contours of an area as sections, from their anchor at their level (those of the area, unless a contour has its
+ * own): each closed by its first point again, without thickness. They do not start at their anchor, unlike the
+ * sections of a stroke. Always the same sections for the same area.
  */
 export function areaSections(area: Area): Section[] {
-  return area.contours.map((contour) => ({
-    anchor: area.anchor,
-    zLevel: area.zLevel,
-    points: [...contour, contour[0] as { x: number; y: number }].map(({ x, y }) => ({ x, y, width: 0 })),
-  }));
+  const known = contoursOf.get(area);
+  if (known !== undefined) return known;
+  const sections = area.contours.map((contour) => {
+    const { anchor, zLevel, points } = contourPlace(area, contour);
+    return { anchor, zLevel, points: [...points, points[0] as { x: number; y: number }].map(({ x, y }) => ({ x, y, width: 0 })) };
+  });
+  contoursOf.set(area, sections);
+  return sections;
 }
 
 // A section is immutable, so its place without a transform can be remembered for as long as it lives, with its ink.
@@ -195,15 +210,25 @@ export function placedSections(item: Item): readonly PlacedSection[] {
   return sections;
 }
 
+/** The copies of ink of an area placed by `t`, the transform of the area and of the groups around it. */
+function placedCopies(area: Area, t: Transform | null): PlacedCopy[] {
+  return (area.copies ?? []).map(({ section, inks, add, transform }) => {
+    const own = transform === undefined ? t : t === null ? transform : composeTransforms(t, transform);
+    const placed = own === null ? placedAlone(section, DEFAULT_INK, section, inks) : placeSection(section, own, DEFAULT_INK, section, inks);
+    return { placed, add: add === true };
+  });
+}
+
 function collect(item: Item, outer: Transform | null, into: PlacedSection[]): void {
   const own = item.transform;
   const t = own === undefined ? outer : outer === null ? own : composeTransforms(outer, own);
   if (isGroup(item)) {
     for (const member of item.items) collect(member, t, into);
   } else if (isArea(item)) {
-    for (const section of areaSections(item)) {
-      into.push(t === null ? placedAlone(section, NO_LINE, item, undefined, item.fill, true) : placeSection(section, t, NO_LINE, item, undefined, item.fill, true));
-    }
+    areaSections(item).forEach((section, c) => {
+      const placed = t === null ? placedAlone(section, NO_LINE, item, undefined, item.fill, true) : placeSection(section, t, NO_LINE, item, undefined, item.fill, true);
+      into.push(c === 0 && item.copies !== undefined ? { ...placed, copies: placedCopies(item, t) } : placed);
+    });
   } else {
     const ink = item.ink ?? DEFAULT_INK;
     item.sections.forEach((section, s) => {

@@ -61,7 +61,11 @@ export {
   withPointInks,
   withTransform,
   type Area,
+  type AreaContour,
   type AreaPoint,
+  type InkCopy,
+  type PlacedContour,
+  contourPlace,
   isArea,
   withAreaFill,
 } from "./drawing";
@@ -81,6 +85,7 @@ export {
   turnedAround,
 } from "./transform";
 export {
+  type PlacedCopy,
   type PlacedSection,
   type SectionProjection,
   localPointOf,
@@ -118,6 +123,7 @@ export {
   boundsFromCorners,
   boundsOf,
   inkAt,
+  insideDrawnFill,
   isBackground,
   itemBounds,
   itemFrame,

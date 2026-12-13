@@ -3,6 +3,8 @@ import {
   type DrawableFill,
   type DrawableSection,
   type Ink,
+  type PlacedCopy,
+  type PlacedSection,
   type PolygonCorner,
   type Renderer,
   type Scene,
@@ -170,7 +172,8 @@ function boxTriangles(polygons: readonly (readonly PolygonCorner[])[]): Float32A
  * with the section for each level of precision (a power of two of its scale), and placed on the screen by a matrix.
  * Each stroke is painted once per sample (see `Painter`): a translucent stroke does not get darker where its pieces
  * overlap, and the pieces of a stroke whose ink changes along it are drawn from the last, so that each covers the ones
- * before. Insides (of filled strokes and of areas) are filled by the even-odd rule, each just before its stroke. The
+ * before. Insides (of filled strokes and of areas) are filled by the even-odd rule, each just before its stroke; an
+ * area does not fill under the ink its copies take from it, drawn from the very triangles of the strokes. The
  * selected ink gets a ring of the selection colour, under the first selected stroke. Then come the marks (see
  * `marks.ts`), in pixels of the screen.
  *
@@ -384,6 +387,23 @@ export class WebGLRenderer implements Renderer {
     return fanTriangles(strokePolygons(placed.section.points.map((p) => ({ ...p, width: p.width + extra })), TOLERANCE / projection.scale));
   }
 
+  /** The pieces of a section whose ink changes along it (`placed.inks`), from the last, painted, kept on the card. */
+  private piecesOf(placed: PlacedSection, projection: SectionProjection): Mesh {
+    const inks = placed.inks as readonly Ink[];
+    const level = levelOf(projection.scale);
+    let levels = this.pieces.get(inks);
+    if (levels === undefined) {
+      levels = new Levels();
+      this.pieces.set(inks, levels);
+    }
+    const { points } = placed.section;
+    const make = (): Kept => {
+      const pieces = nearPieces(points, inks, TOLERANCE / 2 ** level).reverse();
+      return kept(paintedTriangles(pieces.map(({ polygons, paint }) => ({ triangles: fanTriangles(polygons), paint: paintOf(paint) }))), true);
+    };
+    return this.meshes.meshOf(this.painter, this.atLevel(levels, placed.section, level, make));
+  }
+
   /**
    * Paints the pieces of a drawable section whose ink changes along it, from the last, each covering the ones before:
    * kept on the card at once, each vertex with its paint, or cut to the screen one by one.
@@ -399,19 +419,48 @@ export class WebGLRenderer implements Renderer {
       }
       return;
     }
-    const level = levelOf(projection.scale);
-    let levels = this.pieces.get(inks);
-    if (levels === undefined) {
-      levels = new Levels();
-      this.pieces.set(inks, levels);
-    }
-    const { points } = placed.section;
-    const make = (): Kept => {
-      const pieces = nearPieces(points, inks, TOLERANCE / 2 ** level).reverse();
-      return kept(paintedTriangles(pieces.map(({ polygons, paint }) => ({ triangles: fanTriangles(polygons), paint: paintOf(paint) }))), true);
-    };
     const opaque = inks.every((ink) => ink.color !== "transparent" && ink.opacity >= 1);
-    this.painter.fillPainted(this.meshes.meshOf(this.painter, this.atLevel(levels, placed.section, level, make)), id, opaque);
+    this.painter.fillPainted(this.piecesOf(placed, projection), id, opaque);
+  }
+
+  /**
+   * The ink of a copy carried by an area, as the stroke it comes from draws it: from the same triangles, or the same
+   * pieces when its ink changes along it; then where its matrix puts them.
+   */
+  private copyInk(drawable: DrawableSection, scene: Scene): Float32Array | Mesh {
+    const { placed, projection } = drawable;
+    this.painter.setMatrix(this.matrixOf(projection));
+    if (placed.inks === undefined) return this.inkOf(drawable);
+    if (projection !== null) return this.piecesOf(placed, projection);
+    return fanTriangles(screenPieces(placed, scene.camera, scene.viewport).flatMap((piece) => piece.polygons));
+  }
+
+  /**
+   * Fills the inside of an area with copies of ink by the even-odd rule: the bit of the rule set by its contours,
+   * cleared under the copies that cut, then painted under the copies that add, if any (and cleared elsewhere), or else
+   * wherever it is set.
+   */
+  private fillWithCopies(fans: Float32Array, box: Float32Array, paint: Rgba, copies: readonly PlacedCopy[], scene: Scene): void {
+    const painter = this.painter;
+    const screen = this.matrixOf(null);
+    const drawn = (add: boolean): DrawableSection[] =>
+      selectDrawableSections(
+        copies.filter((copy) => copy.add === add).map((copy) => copy.placed),
+        scene.camera,
+        scene.viewport,
+        { minPixels: 0, maxReachPixels: WEBGL_MAX_REACH_PIXELS },
+      );
+    painter.setMatrix(screen);
+    painter.invertParity(fans);
+    for (const each of drawn(false)) painter.clearParity(this.copyInk(each, scene));
+    if (!copies.some((copy) => copy.add)) {
+      painter.setMatrix(screen);
+      painter.coverParity(box, paint);
+      return;
+    }
+    for (const each of drawn(true)) painter.coverParity(this.copyInk(each, scene), paint);
+    painter.setMatrix(screen);
+    painter.clearParity(box);
   }
 
   /** From pixels of the screen, from its top left corner, to the coordinates of the buffer. */
@@ -438,9 +487,13 @@ export class WebGLRenderer implements Renderer {
     // the insides of the filled strokes and of the areas, each just before its stroke, under its line
     const fillsUpTo = (index: number): void => {
       for (; nextFill < fills.length && (fills[nextFill] as DrawableFill).first <= index; nextFill++) {
-        const { ink, commands } = fills[nextFill] as DrawableFill;
+        const { ink, commands, copies } = fills[nextFill] as DrawableFill;
         if (invisible(ink)) continue;
         const polygons = polygonsOf(commands);
+        if (copies !== undefined) {
+          this.fillWithCopies(fanTriangles(polygons), boxTriangles(polygons), rgbaOf(ink), copies, scene);
+          continue;
+        }
         painter.setMatrix(screen);
         painter.evenOdd(fanTriangles(polygons), boxTriangles(polygons), rgbaOf(ink));
       }
