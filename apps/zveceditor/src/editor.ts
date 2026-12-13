@@ -3,6 +3,7 @@ import {
   DEFAULT_BACKGROUND,
   DEFAULT_INK,
   type Area,
+  type InkCopy,
   type Drawing,
   type Group,
   type Ink,
@@ -85,8 +86,8 @@ import {
 import { BLACK_INDEX, INK_COLORS, PAGE_COLORS, WHITE_INDEX, inkGap, lighter, moreOpaque, stepped, tintOf, turnedHue, type Tint } from "./ink";
 import { Rope } from "./rope";
 import { BUCKET_COLOUR_STEP, BUCKET_DEFAULT_COLOUR, BUCKET_DEFAULT_GAP, BUCKET_MAX_GAP, type BucketZone, type Raster, bucketZone, inZone } from "./bucket";
-import { type Shape, exactZone, shapeAt, within } from "./bucket-exact";
-import { type BucketPlace, bucketPlace, shapeOf } from "./bucket-shapes";
+import { type Shape, exactZone, inkRuns, shapeAt, within } from "./bucket-exact";
+import { type BucketPlace, bucketPlace, inkCopies, placedInkCopies, shapeOf } from "./bucket-shapes";
 
 type BrushPreview = NonNullable<Scene["brush"]>;
 type Swatch = NonNullable<Scene["swatch"]>;
@@ -161,6 +162,8 @@ interface BucketPlan {
   readonly contours: readonly (readonly ScreenPoint[])[];
   readonly exact: boolean;
   readonly place: BucketPlace;
+  /** The ink of its borders that the area takes away, for an area put where the world is. */
+  readonly copies: readonly InkCopy[];
 }
 
 /** The area inside a polygon of path commands (its lines only), in square pixels. */
@@ -734,7 +737,7 @@ export class Editor {
         loop.forEach(({ x, y }, i) => commands.push({ type: i === 0 ? "M" : "L", x, y }));
         commands.push({ type: "Z" });
       }
-      return { commands, ink };
+      return plan.copies.length === 0 ? { commands, ink } : { commands, ink, copies: placedInkCopies(plan.copies) };
     }
     const target = this.fillTargetAt(this.last);
     if (target === null || target.gap > FILL_CLOSING_PIXELS) return null;
@@ -826,8 +829,8 @@ export class Editor {
 
   /**
    * What the bucket would make around `p`: the zone found on the pixels, its exact contour along the middle of its
-   * borders when the shapes explain the pixels (else the contour along the pixels), and its place in the drawing,
-   * under its borders. The contour along the pixels also when a border would be under the area.
+   * borders when the shapes explain the pixels (else the contour along the pixels), its place in the drawing, just
+   * above what gives it its colour, and the copies of the ink of its borders that it takes away.
    */
   private bucketPlanAt(p: ScreenPoint): BucketPlan | null {
     const zone = this.bucketZoneAt(p);
@@ -837,25 +840,31 @@ export class Editor {
     const found = exactZone(zone, shapes);
     const source = shapeAt(shapes, p);
     const contours = found.contours ?? zone.contours;
-    const borders = [...found.borders].sort((a, b) => a - b);
     const details = shapes.flatMap((shape, i) => (i > (source ?? -1) && !found.borders.has(i) && within(shape, contours) ? [i] : []));
-    const { covered, ...place } = bucketPlace(places, source, borders, details);
-    const exact = found.contours !== null && !covered;
-    this.bucketPlanned = { zone, contours: exact ? contours : zone.contours, exact, place };
+    const place = bucketPlace(places, source, details);
+    const copies = [...found.borders]
+      .sort((a, b) => a - b)
+      .flatMap((b) => {
+        const runs = inkRuns(shapes[b] as Shape, contours);
+        const [index, ...path] = places[b] as readonly number[];
+        return runs.length === 0 ? [] : inkCopies(this.finished[index as number] as Item, path, runs);
+      });
+    this.bucketPlanned = { zone, contours, exact: found.contours !== null, place, copies };
     return this.bucketPlanned;
   }
 
   /**
    * The bucket: makes an area of the zone around `p`, as seen on the screen, in the ink of the brush, as one action.
-   * Its contours go along the middle of its borders, or else along the pixels; it is put in the drawing where it is
-   * seen, at the level of the view, just above what gives it its colour, under its borders and the details in it, in
-   * the deepest group that holds them all.
+   * Its contours go along the middle of its borders, or else along the pixels, and it takes away the ink of its
+   * borders (copies of it, see `InkCopy`), so that it stops at the edge of that ink; it is put in the drawing where it
+   * is seen, at the level of the view, just above what gives it its colour, under the details in it, in the deepest
+   * group that holds them all.
    */
   private bucketAt(p: ScreenPoint): FillReport {
     if (this._ink.opacity === 0) return { kind: "transparent" };
     if ((this.bucketPlanAt(p)?.contours.length ?? 0) === 0) return { kind: "nothing" };
     this.interruptHold();
-    const { zone, contours, exact, place } = this.bucketPlanAt(p) as BucketPlan; // the same zone, perhaps in a drawing with a new object
+    const { zone, contours, exact, place, copies } = this.bucketPlanAt(p) as BucketPlan; // the same zone, perhaps in a drawing with a new object
     const { center, zLevel, factor, angle, mirror } = this._camera;
     const turn = turnOf(angle);
     const [mx, my] = [this._viewport.width / 2, this._viewport.height / 2];
@@ -864,7 +873,7 @@ export class Editor {
       const back = unturned(turn, (x - mx) / factor, (y - my) / factor);
       return { x: back.x, y: mirror ? -back.y : back.y };
     };
-    const area: Area = { anchor: center, zLevel, contours: contours.map((loop) => loop.map(local)), fill: this._ink };
+    const area: Area = { anchor: center, zLevel, contours: contours.map((loop) => loop.map(local)), fill: this._ink, ...(copies.length > 0 && { copies }) };
     const report: FillReport = { kind: "bucket", ink: this._ink, cut: zone.cut, exact };
     if (place.root === null) {
       this.commit([...this.finished.slice(0, place.at), area, ...this.finished.slice(place.at)]);

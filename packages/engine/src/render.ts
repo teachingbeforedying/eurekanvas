@@ -10,7 +10,7 @@ import type { Ink } from "./drawing";
 import type { OrientedRectangle, RectangleMode } from "./hit";
 import { farOutline } from "./far";
 import type { PathCommand } from "./outline";
-import { type PlacedSection, type SectionProjection, backgroundWidth, projectSection, sectionExtent, sectionScale } from "./placement";
+import { type PlacedCopy, type PlacedSection, type SectionProjection, backgroundWidth, projectSection, sectionExtent, sectionScale } from "./placement";
 import type { Stroke } from "./stroke";
 
 /** The rectangle being dragged to select objects, on the screen: from where it started to the pointer. */
@@ -58,8 +58,11 @@ export interface Scene {
   readonly swatch?: { readonly center: ScreenPoint; readonly ink: Ink } | null;
   /** The colour of the page, `#rrggbb`; `DEFAULT_BACKGROUND` without one. */
   readonly background?: string;
-  /** What a fill would fill, if it is shown: an inside on the screen (even-odd), drawn over the drawing in this ink. */
-  readonly fillPreview?: { readonly commands: readonly PathCommand[]; readonly ink: Ink } | null;
+  /**
+   * What a fill would fill, if it is shown: an inside on the screen (even-odd), drawn over the drawing in this ink;
+   * for an area of the bucket, with the copies of ink it would take away (see `InkCopy`).
+   */
+  readonly fillPreview?: { readonly commands: readonly PathCommand[]; readonly ink: Ink; readonly copies?: readonly PlacedCopy[] } | null;
 }
 
 export interface Renderer {

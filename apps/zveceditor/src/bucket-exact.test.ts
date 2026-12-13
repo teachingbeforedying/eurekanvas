@@ -1,19 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { ScreenPoint } from "@eurekanvas/engine";
 import { type Raster, bucketZone } from "./bucket";
-import { type Shape, cleaned, exactZone, inPolygons, rasterized, shapeAt, within } from "./bucket-exact";
+import { type Shape, cleaned, exactZone, inPolygons, inkRuns, rasterized, shapeAt, within } from "./bucket-exact";
 
 const SIZE = 80;
 
 /** A line through `points`, `width` thick everywhere. */
 function line(points: readonly (readonly [number, number])[], width = 4): Shape {
   const pts = points.map(([x, y]) => ({ x, y }));
-  return { line: pts, radii: pts.map(() => width / 2), fill: [], drawn: true };
+  return { line: pts, radii: pts.map(() => width / 2), at: pts.map((_, k) => [0, k] as const), fill: [], cuts: [], adds: [], drawn: true };
 }
 
 /** An area: polygons filled, without a line. */
 function area(polygons: readonly (readonly (readonly [number, number])[])[]): Shape {
-  return { line: [], radii: [], fill: polygons.map((polygon) => polygon.map(([x, y]) => ({ x, y }))), drawn: true };
+  return { line: [], radii: [], at: [], fill: polygons.map((polygon) => polygon.map(([x, y]) => ({ x, y }))), cuts: [], adds: [], drawn: true };
 }
 
 /** Whether a point is in the ink of a line of `shape`. */
@@ -241,5 +241,75 @@ describe("the helpers of the exact zone", () => {
     expect([...ring]).toEqual([1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1]);
     // half a pixel of screen per pixel
     expect([...rasterized(4, 4, 0.5, [[{ x: 0.5, y: 0.5 }, { x: 1.5, y: 0.5 }, { x: 1.5, y: 1.5 }, { x: 0.5, y: 1.5 }]])]).toEqual([...inside]);
+  });
+});
+
+describe("what a zone copies of the ink of its borders", () => {
+  /** A line along y = 0, a point every 10 pixels from x = 0 to 100, 4 thick, cut into sections at `cuts` (point indices). */
+  const along = (cuts: readonly number[] = []): Shape => {
+    const xs = Array.from({ length: 11 }, (_, k) => 10 * k);
+    const at: [number, number][] = [];
+    const pts: ScreenPoint[] = [];
+    let [section, first] = [0, 0];
+    xs.forEach((x, k) => {
+      pts.push({ x, y: 0 });
+      at.push([section, k - first]);
+      if (cuts.includes(k)) {
+        // the end of a section is the first point of the next one, again
+        [section, first] = [section + 1, k];
+        pts.push({ x, y: 0 });
+        at.push([section, 0]);
+      }
+    });
+    return { line: pts, radii: pts.map(() => 2), at, fill: [], cuts: [], adds: [], drawn: true };
+  };
+  const zone = [[{ x: 40, y: 0 }, { x: 60, y: 0 }, { x: 60, y: 30 }, { x: 40, y: 30 }]];
+
+  it("copies the points whose ink comes near the zone, and one more on each side", () => {
+    // from 30 to 70, the segments come within 2 pixels of the edge of their ink: points 2 to 8
+    expect(inkRuns(along(), zone)).toEqual([{ section: 0, from: 2, to: 8 }]);
+    // nothing near: nothing
+    expect(inkRuns(along(), [[{ x: 40, y: 20 }, { x: 60, y: 20 }, { x: 60, y: 30 }, { x: 40, y: 30 }]])).toEqual([]);
+    // the ink 2 pixels from the zone, then 2.1 pixels away
+    expect(inkRuns(along(), [[{ x: 40, y: 4 }, { x: 60, y: 4 }, { x: 60, y: 30 }, { x: 40, y: 30 }]])).toEqual([{ section: 0, from: 2, to: 8 }]);
+    expect(inkRuns(along(), [[{ x: 40, y: 4.1 }, { x: 60, y: 4.1 }, { x: 60, y: 30 }, { x: 40, y: 30 }]])).toEqual([]);
+  });
+
+  it("copies the ink inside the zone, however far from its edge", () => {
+    expect(inkRuns(along(), [[{ x: -50, y: -50 }, { x: 150, y: -50 }, { x: 150, y: 50 }, { x: -50, y: 50 }]])).toEqual([{ section: 0, from: 0, to: 10 }]);
+  });
+
+  it("copies each section on its own, to its end when the run goes on into the next", () => {
+    expect(inkRuns(along([5]), zone)).toEqual([
+      { section: 0, from: 2, to: 5 },
+      { section: 1, from: 0, to: 3 },
+    ]);
+  });
+
+  it("copies one run where two come together", () => {
+    // from the first, points 2 to 8; from the second, from 90 to 95, points 7 to 10
+    const two = [zone[0] as ScreenPoint[], [{ x: 90, y: 0 }, { x: 95, y: 0 }, { x: 95, y: 30 }, { x: 90, y: 30 }]];
+    expect(inkRuns(along(), two)).toEqual([{ section: 0, from: 2, to: 10 }]);
+  });
+
+  it("copies nothing of a shape without a line", () => {
+    expect(inkRuns(area([[[0, 0], [10, 0], [10, 10]]]), zone)).toEqual([]);
+  });
+});
+
+describe("the inside of an area that takes ink away", () => {
+  const cut = { line: [{ x: 0, y: 40 }, { x: 80, y: 40 }], radii: [5, 5] };
+  const square = area([[[10, 10], [70, 10], [70, 70], [10, 70]]]);
+
+  it("is not where the ink of a copy that cuts is: what is under it is there", () => {
+    const shapes = [line([[0, 40], [80, 40]], 10), { ...square, cuts: [cut] }];
+    expect(shapeAt(shapes, { x: 40, y: 20 })).toBe(1);
+    expect(shapeAt(shapes, { x: 40, y: 42 })).toBe(0);
+  });
+
+  it("is only where the ink of a copy that adds is", () => {
+    const shapes = [{ ...square, adds: [cut] }];
+    expect(shapeAt(shapes, { x: 40, y: 42 })).toBe(0);
+    expect(shapeAt(shapes, { x: 40, y: 20 })).toBeNull();
   });
 });

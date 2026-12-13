@@ -540,6 +540,12 @@ export class WebGLRenderer implements Renderer {
     fillsUpTo(Infinity); // those whose stroke is not on the screen: from inside a large filled shape
     this.drawn = drawable.length;
     if (!marks) return;
+    const preview = scene.fillPreview;
+    if (preview?.copies !== undefined && !invisible(preview.ink)) {
+      // what the bucket would fill, with the ink it would take away: not one of the marks, which are in pixels
+      const polygons = polygonsOf(preview.commands);
+      this.fillWithCopies(fanTriangles(polygons), boxTriangles(polygons), rgbaOf(preview.ink), preview.copies, scene);
+    }
     const background = drawable.some((each) => each.background) || fills.some((each) => each.background);
     const shapes = marksOf(scene, this.painter.size.width / scene.viewport.width, this.colors, background);
     if (shapes.length > 0) painter.setMatrix(this.pixelMatrix());

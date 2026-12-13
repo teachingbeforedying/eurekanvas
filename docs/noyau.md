@@ -1288,3 +1288,27 @@ Vérifié dans le Chromium des tests :
 Le contrôle par mutation attrape tout, sauf une mutation : donner aux copies la taille minimale des traits. Elle ne change rien tant que la copie n'est pas plus petite qu'un pixel.
 
 Pendant un zoom, le trait et sa copie peuvent être dessinés à deux niveaux voisins différents. Ils sont faits dans les mêmes images, donc en général au même niveau, et le bon niveau arrive en quelques images.
+
+## Le seau, étape B2b : le seau retire l'encre de ses bords (2026-12-13)
+
+Fait :
+- **Ce que la zone copie** (`inkRuns`, `bucket-exact.ts`). Dans chaque section d'un bord, elle copie les points des segments dont l'encre passe à moins de 2 px de son contour, ou dedans, plus un point de chaque côté. Les bouts ronds de la copie ne sont pas découpés comme le trait à cet endroit, alors on les tient loin de la zone. Une section finit là où le trait est coupé : son bout se copie tel quel.
+- **Les copies** (`inkCopies`, `bucket-shapes.ts`) : la section du trait, découpée à la suite des points copiés, avec la même ancre, le même niveau et les mêmes nombres. Elles gardent l'encre de chaque point quand elle change le long du trait, et la transformation du trait et de ses groupes, calculée comme le fait `placedSections`.
+- **La place** (`bucketPlace`) : juste au-dessus de ce qui donne sa couleur, dans le groupe le plus profond qui le contient avec les détails. Les bords ne comptent plus. Un bord dessiné sous la couleur, ou un détail hors du groupe, ne retombent donc plus sur le contour en pixels.
+- **L'aperçu** montre la zone exacte avec ses copies : le rendu la dessine avec le dessin, pas parmi les repères.
+- **Le seau voit les copies des zones déjà faites** (`Shape.cuts`, `Shape.adds`) : une zone ne couvre pas l'encre qu'elle retire. On peut donc remplir à nouveau une zone faite par le seau, exactement.
+
+Vérifié dans le panneau, avec 8 sous-points, sur un dessin d'essai : un anneau rose translucide, un anneau noir, un huit, un anneau en dégradé qui s'épaissit, un C épais fermé par un trait fin. Le dessin enregistré de Sébastien a été gardé de côté puis remis, identique.
+- Les cinq seaux sont exacts.
+- Une zone au-dessus de son trait opaque, avec sa copie, donne la même image, octet pour octet, que sans copie au-dessous, en vue d'ensemble et zoomée 2⁴, 2⁸ et 2²⁰ fois. C'est vrai pour l'anneau noir comme pour le dégradé.
+- Sous le rose translucide, la page se voit à travers l'encre, sans jaune dessous. La zone donne la même image au-dessus ou au-dessous du trait, et aucun pixel du bord n'est plus clair qu'un mélange du jaune et du rose.
+- La bouche du C et le croisement du huit, zoomés 8 fois, n'ont pas de liseré.
+- Enregistré puis relu en version 5 : identique. Une zone pèse de 2,7 à 4,9 Ko, dont environ la moitié pour ses copies.
+
+Le contrôle par mutation attrape les 10 mutations essayées, une fois ajoutés quatre tests :
+- l'intérieur d'une zone sans l'encre de ses copies ;
+- l'encre d'un bord en dégradé ;
+- deux morceaux qui se rejoignent ;
+- un nouveau seau dans une zone déjà faite.
+
+Reste en pixels, comme en B1 : un bord vu à travers ce qui donne sa couleur (un voile translucide par-dessus).

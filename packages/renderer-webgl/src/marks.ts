@@ -316,7 +316,7 @@ export function marksOf(scene: Scene, ratio: number, colors: MarkColors, backgro
   const { camera, viewport } = scene;
   const width = lineWidth(ratio);
   const shapes: MarkShape[] = [];
-  if (scene.fillPreview) {
+  if (scene.fillPreview && scene.fillPreview.copies === undefined) {
     const paint = rgbaOfInk(scene.fillPreview.ink);
     if (paint !== null) shapes.push({ polygons: polygonsOf(scene.fillPreview.commands).map((p) => scaled(p, ratio)), paint, evenOdd: true });
   }

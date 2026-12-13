@@ -10,14 +10,25 @@ import { type BucketZone, squaredDistances, traceContours } from "./bucket";
  * closest points. The zone goes under its borders, so its edge is hidden by their ink, and there is no seam.
  */
 
+/** A line of ink on the screen: the points along its middle, and the half thickness of its ink at each. */
+export interface InkLine {
+  readonly line: readonly ScreenPoint[];
+  readonly radii: readonly number[];
+}
+
 /** A stroke or an area as drawn on the screen, in screen pixels. */
 export interface Shape {
-  /** The points along the middle of its line (none for an area, or an invisible line). */
+  /** The points along the middle of its line (none for an area). */
   readonly line: readonly ScreenPoint[];
   /** The half thickness of its ink at each point of `line`. */
   readonly radii: readonly number[];
+  /** Where each point of `line` is in its stroke: `[section, point]`. */
+  readonly at: readonly (readonly [number, number])[];
   /** Its inside, if it is filled with a visible ink: polygons, even-odd. */
   readonly fill: readonly (readonly ScreenPoint[])[];
+  /** For an area: the ink its copies take away from its inside, and the ink they keep it in, if any (see `InkCopy`). */
+  readonly cuts: readonly InkLine[];
+  readonly adds: readonly InkLine[];
   /** Whether it is drawn: big enough on the screen, with some ink. Only what is drawn can border a zone. */
   readonly drawn: boolean;
 }
@@ -75,11 +86,18 @@ function inLine(line: readonly ScreenPoint[], radii: readonly number[], q: Scree
   return false;
 }
 
+/** Whether `q` is inside a shape: in its polygons, and as the copies of an area say. */
+function inInside(shape: Shape, q: ScreenPoint): boolean {
+  if (shape.fill.length === 0 || !inPolygons(shape.fill, q)) return false;
+  if (shape.adds.length > 0 && !shape.adds.some((each) => inLine(each.line, each.radii, q))) return false;
+  return !shape.cuts.some((each) => inLine(each.line, each.radii, q));
+}
+
 /** The shape drawn on top at `q`, by its ink or its inside; `null` if none. */
 export function shapeAt(shapes: readonly Shape[], q: ScreenPoint): number | null {
   for (let s = shapes.length - 1; s >= 0; s--) {
     const shape = shapes[s] as Shape;
-    if (shape.drawn && ((shape.line.length > 0 && inLine(shape.line, shape.radii, q)) || (shape.fill.length > 0 && inPolygons(shape.fill, q)))) return s;
+    if (shape.drawn && ((shape.line.length > 0 && inLine(shape.line, shape.radii, q)) || inInside(shape, q))) return s;
   }
   return null;
 }
@@ -215,7 +233,7 @@ export function exactZone(zone: BucketZone, shapes: readonly Shape[]): ExactZone
     const box = boxes[s] as ReturnType<typeof boxOf>;
     if (!shape.drawn || q.x < box.x0 || q.x > box.x1 || q.y < box.y0 || q.y > box.y1) return null;
     if (shape.line.length > 0 && inLine(shape.line, shape.radii, q)) return "line";
-    return shape.fill.length > 0 && inPolygons(shape.fill, q) ? "fill" : null;
+    return inInside(shape, q) ? "fill" : null;
   };
   // the edge along which the contour goes, seen at `q` outside the zone, `inner` being just inside it: of the shape
   // drawn on top at `q`, unless it is also on top at `inner`, where it has the colour of the zone (a smoothed edge,
@@ -533,4 +551,74 @@ export function rasterized(width: number, height: number, scale: number, contour
     }
   }
   return out;
+}
+
+/** A run of points of a section of a stroke, from `from` to `to`, both included: what an area copies of its ink. */
+export interface InkRun {
+  readonly section: number;
+  readonly from: number;
+  readonly to: number;
+}
+
+/** How close the ink of a segment comes to contours, in pixels: 0 where it crosses one, or is inside them. */
+function gapTo(contours: readonly (readonly ScreenPoint[])[], a: ScreenPoint, b: ScreenPoint, within: number): number {
+  if (inPolygons(contours, a) || inPolygons(contours, b)) return 0;
+  const [x0, x1, y0, y1] = [Math.min(a.x, b.x) - within, Math.max(a.x, b.x) + within, Math.min(a.y, b.y) - within, Math.max(a.y, b.y) + within];
+  let least = Infinity;
+  for (const contour of contours) {
+    for (let i = 0; i < contour.length; i++) {
+      const [p, q] = [contour[i] as ScreenPoint, contour[(i + 1) % contour.length] as ScreenPoint];
+      if (Math.max(p.x, q.x) < x0 || Math.min(p.x, q.x) > x1 || Math.max(p.y, q.y) < y0 || Math.min(p.y, q.y) > y1) continue;
+      if (crossingOf(a, b, p, q) !== null) return 0;
+      least = Math.min(least, closestOf(a, b, p, q)[2]);
+    }
+  }
+  return least;
+}
+
+/** How near the zone the ink of a stroke must come for the zone to copy it, in pixels beyond its edge. */
+const COPY_REACH = 2;
+
+/**
+ * What a zone copies of the ink of a stroke, so as to take it away (see `InkCopy`): in each section, the points of
+ * the segments whose ink comes within `COPY_REACH` pixels of its contours (or inside them), and one more point on
+ * each side, so that the round ends of the copy are away from the zone (they are not cut as the stroke is). A section
+ * ends as the stroke is cut there: its ends are copied as they are. Empty for a shape without a line.
+ */
+export function inkRuns(shape: Shape, contours: readonly (readonly ScreenPoint[])[]): InkRun[] {
+  const runs: InkRun[] = [];
+  const { line, radii, at } = shape;
+  for (let start = 0; start < line.length; ) {
+    const section = (at[start] as readonly [number, number])[0];
+    let end = start;
+    while (end + 1 < line.length && (at[end + 1] as readonly [number, number])[0] === section) end++;
+    const first = (at[start] as readonly [number, number])[1];
+    const near = (k: number): boolean => {
+      const [a, b] = [line[k] as ScreenPoint, line[Math.min(k + 1, end)] as ScreenPoint];
+      const reach = Math.max(radii[k] as number, radii[Math.min(k + 1, end)] as number) + COPY_REACH;
+      return gapTo(contours, a, b, reach) <= reach;
+    };
+    // the segments from point k to point k + 1 of the section (a section of one point: that point)
+    let run: [number, number] | null = null;
+    const close = (): void => {
+      if (run === null) return;
+      runs.push({ section, from: first + Math.max(0, run[0] - 1 - start), to: first + Math.min(end - start, run[1] + 2 - start) });
+      run = null;
+    };
+    for (let k = start; k <= Math.max(start, end - 1); k++) {
+      if (!near(k)) close();
+      else if (run === null) run = [k, k];
+      else run[1] = k;
+    }
+    close();
+    start = end + 1;
+  }
+  // runs of one section that overlap or touch, as one
+  const merged: InkRun[] = [];
+  for (const each of runs) {
+    const last = merged[merged.length - 1];
+    if (last !== undefined && last.section === each.section && each.from <= last.to) merged[merged.length - 1] = { ...last, to: Math.max(last.to, each.to) };
+    else merged.push(each);
+  }
+  return merged;
 }

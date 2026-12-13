@@ -466,6 +466,18 @@ describe("WebGLRenderer, an area that takes away the ink of its borders", () => 
     expect(image.data).toEqual(pixelsOf(sceneOf([under, border], {}, camera)).image.data);
   });
 
+  it("shows what the bucket would fill without covering the ink it would take away", () => {
+    const border = loop();
+    const commands = [...LOOP.slice(0, -1).map(([x, y], k) => ({ type: k === 0 ? ("M" as const) : ("L" as const), x: 100 + x, y: 60 + y })), { type: "Z" as const }];
+    const copies = placedSections(filled(border))[0]?.copies;
+    const each = renderer();
+    each.render(sceneOf([border], { fillPreview: { commands, ink: BLUE, copies } }));
+    const shown = screen(each);
+    const at = (x: number, y: number) => Array.from(shown.slice((y * 200 + x) * 4, (y * 200 + x) * 4 + 3));
+    expectColour(at(120, 22), [0, 0, 0]);
+    expectColour(at(100, 60), [0, 0, 255]);
+  });
+
   it("is only where a copy that adds is, inside its contours", () => {
     const band = stroke([[-80, 0], [80, 0]], 10).sections[0] as Section;
     const square = { ...area([[[-40, -30], [40, -30], [40, 30], [-40, 30]]], BLUE), copies: [{ section: band, add: true as const }] };
