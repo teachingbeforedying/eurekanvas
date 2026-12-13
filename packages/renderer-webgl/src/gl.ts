@@ -17,6 +17,14 @@ export interface Gradient {
 
 export type Paint = Rgba | Gradient;
 
+/** The browser has no WebGL 2 (too old, or the graphics card is turned off). */
+export class WebGL2Unavailable extends Error {
+  constructor() {
+    super("this browser cannot draw with WebGL 2");
+    this.name = "WebGL2Unavailable";
+  }
+}
+
 /** The stencil bits that number the objects (see `Painter.fill`), and the bit of the even-odd rule. */
 const ID_BITS = 0x7f;
 const PARITY_BIT = 0x80;
@@ -119,7 +127,7 @@ export class Painter {
 
   constructor(canvas: HTMLCanvasElement) {
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, preserveDrawingBuffer: false });
-    if (gl === null) throw new Error("this browser cannot draw with WebGL 2");
+    if (gl === null) throw new WebGL2Unavailable();
     this.gl = gl;
     const supported = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA8, gl.SAMPLES) as Int32Array | null;
     this.samples = Math.max(0, Math.min(gl.getParameter(gl.MAX_SAMPLES) as number, supported?.[0] ?? 0));
@@ -285,6 +293,11 @@ export class Painter {
     this.resolve();
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.resolved);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    // cleared first: in Chrome, a canvas that has been shown and gets nothing but this copy until the next frame stays
+    // black when nothing was drawn into the image (only its page cleared)
+    gl.colorMask(true, true, true, true);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
     gl.blitFramebuffer(0, 0, this.width, this.height, 0, 0, this.width, this.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
   }
 

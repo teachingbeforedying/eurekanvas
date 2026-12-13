@@ -6,7 +6,7 @@
  * union of these shapes, so its ends and joints are round and its thickness changes continuously.
  *
  * The outline is a list of path commands in the SVG sense (`M`, `L`, `A`, `Z`), which a canvas, an SVG path
- * or a fabric `Path` can all draw. Every contour runs in the same direction, so that filling with the
+ * or a WebGL renderer cutting it into polygons can all draw. Every contour runs in the same direction, so that filling with the
  * "non-zero" rule gives the union of the shapes where they overlap.
  */
 

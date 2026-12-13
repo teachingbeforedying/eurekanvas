@@ -15,15 +15,23 @@ import {
   strokePolygons,
 } from "@eurekanvas/engine";
 import { type Paint, Painter, type Rgba, fanTriangles } from "./gl";
+import { type MarkColors, marksOf } from "./marks";
 import { type InkGradient, type Piece, nearPieces, polygonsOf, screenPieces } from "./pieces";
 
 export interface WebGLRendererOptions {
-  /** Colour of the ring around the selected ink. Default: blue. */
+  /** Colour of the ring around the selected ink, of the frame around it, and of the rectangle dragged from left to right. Default: blue. */
   readonly selectionColor?: string;
+  /** Colour of the rectangle dragged from right to left, which takes what it touches. Default: green. */
+  readonly touchingColor?: string;
   /** Passed on to `selectDrawableSections`. */
   readonly maxLevelGap?: number;
   /** Pixels of the screen for a pixel of the page; the browser's by default. */
   readonly devicePixelRatio?: number;
+  /**
+   * Called when the graphics card can draw again after it was lost (its driver restarted, the computer woke up): the
+   * scene should be rendered again. Until then, `render` draws nothing and `pixels` has none.
+   */
+  readonly onRestored?: () => void;
 }
 
 /**
@@ -35,6 +43,15 @@ export const WEBGL_MAX_REACH_PIXELS = 2 ** 20;
 
 /** How far, in pixels, the chords that replace the round ends of the ink may be from them. */
 const TOLERANCE = 1 / 16;
+
+/** A raster of the drawing: 4 bytes a pixel (red, green, blue, alpha), row after row from the top. */
+export interface Pixels {
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8ClampedArray;
+  /** CSS pixels a pixel. */
+  readonly scale: number;
+}
 
 /** Width of the ring around the selected ink, in pixels. */
 const SELECTION_RING = 2;
@@ -123,15 +140,32 @@ function boxTriangles(polygons: readonly (readonly PolygonCorner[])[]): Float32A
  * Each stroke is painted once per sample (see `Painter`): a translucent stroke does not get darker where its capsules
  * overlap, and the pieces of a stroke whose ink changes along it are drawn from the last, so that each covers the ones
  * before. Insides (of filled strokes and of areas) are filled by the even-odd rule, each just before its stroke. The
- * selected ink gets a ring of the selection colour, under the first selected stroke.
+ * selected ink gets a ring of the selection colour, under the first selected stroke. Then come the marks (see
+ * `marks.ts`), in pixels of the screen.
+ *
+ * When the graphics card is lost, the renderer waits for it to come back, then makes its buffers again: what it keeps
+ * of the drawing is in the memory of the processor.
  */
 export class WebGLRenderer implements Renderer {
-  private readonly painter: Painter;
+  private painter: Painter;
   private readonly selectionColor: Rgba;
+  private readonly colors: MarkColors;
   private readonly maxLevelGap: number | undefined;
   private readonly ratio: number | undefined;
   private viewport: Viewport;
   private drawn = 0;
+  private lost = false;
+  private readonly onLost = (event: Event): void => {
+    event.preventDefault(); // so that the browser gives the context back
+    this.lost = true;
+  };
+  private readonly onBack = (): void => {
+    this.painter = new Painter(this.canvas);
+    this.lost = false;
+    this.resize(this.viewport);
+    this.onRestored?.();
+  };
+  private readonly onRestored: (() => void) | undefined;
   /** The triangles of the ink of a section, by level of precision. */
   private readonly triangles = new WeakMap<Section, Map<number, Float32Array>>();
   /** The pieces of a section whose ink changes along it, by the inks of its points, then by level of precision. */
@@ -144,10 +178,19 @@ export class WebGLRenderer implements Renderer {
   ) {
     this.painter = new Painter(canvas);
     this.selectionColor = rgbaOf({ color: options.selectionColor ?? "#1a66ff", opacity: 1 });
+    this.colors = { selection: this.selectionColor, touching: rgbaOf({ color: options.touchingColor ?? "#1f9d55", opacity: 1 }) };
     this.maxLevelGap = options.maxLevelGap;
     this.ratio = options.devicePixelRatio;
+    this.onRestored = options.onRestored;
     this.viewport = viewport;
     this.resize(viewport);
+    canvas.addEventListener("webglcontextlost", this.onLost);
+    canvas.addEventListener("webglcontextrestored", this.onBack);
+  }
+
+  /** Pixels of the screen for a CSS pixel. */
+  private get pixelRatio(): number {
+    return this.ratio ?? globalThis.devicePixelRatio ?? 1;
   }
 
   /** How many samples a pixel has. */
@@ -162,31 +205,35 @@ export class WebGLRenderer implements Renderer {
 
   resize(viewport: Viewport): void {
     this.viewport = viewport;
-    const ratio = this.ratio ?? globalThis.devicePixelRatio ?? 1;
+    const ratio = this.pixelRatio;
     this.canvas.style.width = `${viewport.width}px`;
     this.canvas.style.height = `${viewport.height}px`;
     this.painter.resize(viewport.width * ratio, viewport.height * ratio);
   }
 
   render(scene: Scene): void {
-    this.draw(scene);
+    if (this.lost) return;
+    this.draw(scene, true);
     this.painter.show();
   }
 
   /**
    * The pixels of the drawing alone, as it is drawn on the screen: the scene without the selection. 4 bytes a pixel
    * (red, green, blue, alpha), row after row from the top, at the resolution of the canvas (`scale` CSS pixels a
-   * pixel). The screen is not touched.
+   * pixel). The screen is not touched. `null` while the graphics card is lost.
    */
-  pixels(scene: Scene): { readonly width: number; readonly height: number; readonly data: Uint8ClampedArray; readonly scale: number } {
+  pixels(scene: Scene): Pixels | null {
+    if (this.lost) return null;
     const { camera, viewport, sections, strokes, background } = scene;
-    this.draw({ camera, viewport, sections, strokes, ...(background === undefined ? {} : { background }) });
+    this.draw({ camera, viewport, sections, strokes, ...(background === undefined ? {} : { background }) }, false);
     const { width, height } = this.painter.size;
     return { width, height, data: this.painter.read(), scale: viewport.width / width };
   }
 
   dispose(): void {
-    this.painter.dispose();
+    this.canvas.removeEventListener("webglcontextlost", this.onLost);
+    this.canvas.removeEventListener("webglcontextrestored", this.onBack);
+    if (!this.lost) this.painter.dispose();
   }
 
   /** From coordinates placed by `projection` (the screen's without one) to those of the buffer. */
@@ -249,7 +296,14 @@ export class WebGLRenderer implements Renderer {
     return known;
   }
 
-  private draw(scene: Scene): void {
+  /** From pixels of the screen, from its top left corner, to the coordinates of the buffer. */
+  private pixelMatrix(): Float32Array {
+    const { width, height } = this.painter.size;
+    return new Float32Array([2 / width, 0, 0, 0, 0, -2 / height, 0, 0, 0, 0, 1, 0, -1, 1, 0, 1]);
+  }
+
+  /** Draws the scene in the buffer; with `marks`, its selection, frames, previews and the band of a background too. */
+  private draw(scene: Scene, marks: boolean): void {
     const painter = this.painter;
     painter.begin(rgbaOf({ color: scene.background ?? DEFAULT_BACKGROUND, opacity: 1 }));
     const options = { maxReachPixels: WEBGL_MAX_REACH_PIXELS, ...(this.maxLevelGap === undefined ? {} : { maxLevelGap: this.maxLevelGap }) };
@@ -316,5 +370,13 @@ export class WebGLRenderer implements Renderer {
     }
     fillsUpTo(Infinity); // those whose stroke is not on the screen: from inside a large filled shape
     this.drawn = drawable.length;
+    if (!marks) return;
+    const background = drawable.some((each) => each.background) || fills.some((each) => each.background);
+    const shapes = marksOf(scene, this.painter.size.width / scene.viewport.width, this.colors, background);
+    if (shapes.length > 0) painter.setMatrix(this.pixelMatrix());
+    for (const { polygons, paint, evenOdd } of shapes) {
+      if (evenOdd === true) painter.evenOdd(fanTriangles(polygons), boxTriangles(polygons), paint);
+      else painter.fill(fanTriangles(polygons), paint, painter.newId());
+    }
   }
 }

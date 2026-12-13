@@ -1,7 +1,7 @@
 /**
  * What a renderer draws, and the choice of which sections of a stroke are worth drawing.
  *
- * The engine does not know any drawing library. A renderer (fabric.js, a plain 2D canvas...) implements
+ * The engine does not know any drawing library. A renderer (WebGL, a plain 2D canvas...) implements
  * `Renderer` and is given a `Scene` whenever something changes.
  */
 

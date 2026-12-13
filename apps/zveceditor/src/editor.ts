@@ -102,8 +102,11 @@ export type FillTool = (typeof FILL_TOOLS)[number];
 /** How far apart, on the screen, the ends of a stroke may be for it to be closed, and filled. */
 export const FILL_CLOSING_PIXELS = 8;
 
-/** What the screen looks like, as pixels: the drawing alone, drawn as it is on the screen (see `setPixelSource`). */
-export type PixelSource = (scene: Scene) => Raster;
+/**
+ * What the screen looks like, as pixels: the drawing alone, drawn as it is on the screen (see `setPixelSource`); `null`
+ * when there are none for now (the graphics card is lost).
+ */
+export type PixelSource = (scene: Scene) => Raster | null;
 
 /**
  * What `².F` + the primary button did: filled the stroke around the pointer with the ink of the brush, or emptied it
@@ -787,6 +790,7 @@ export class Editor {
     if (known !== null && known.items === items && known.camera === camera && known.viewport === viewport && known.background === background) return known.raster;
     const { strokes, sections } = this.flatten();
     const raster = this.pixelSource({ camera, viewport, sections, strokes, background });
+    if (raster === null) return null; // not kept: there may be some on the next try
     this.raster = { items, camera, viewport, background, raster };
     return raster;
   }

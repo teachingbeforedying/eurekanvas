@@ -62,6 +62,7 @@ function renderer(ratio = 1): WebGLRenderer {
 /** The pixels of a scene, and the colour at a point of the screen (in CSS pixels, the pixel whose corner it is). */
 function pixelsOf(scene: Scene, ratio = 1) {
   const image = renderer(ratio).pixels(scene);
+  if (image === null) throw new Error("no pixels");
   const at = (x: number, y: number): [number, number, number] => {
     const i = (Math.floor(y * ratio) * image.width + Math.floor(x * ratio)) * 4;
     return [image.data[i] as number, image.data[i + 1] as number, image.data[i + 2] as number];

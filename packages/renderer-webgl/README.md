@@ -17,8 +17,13 @@ bucket) and `drawnSections`:
   each covering the ones before. The high bit fills insides by the even-odd rule;
 - the selected ink gets a ring of the selection colour, under the first selected stroke.
 
-The marks (selection frame, handles, rectangle, brush, previews) are still drawn by `renderer-fabric`, on a
-transparent canvas over this one.
+Then come the marks (`marks.ts`), in pixels of the screen: what a fill would fill, the frames of the selection and of
+its groups, the marks of a held key, the rectangle being dragged, the brush and the swatch, and the band that marks a
+background. Their straight lines lie on whole pixels and are a whole number of pixels thick, so that they stay sharp on
+a dense screen.
+
+Without WebGL 2, the constructor throws `WebGL2Unavailable`. When the graphics card is lost, `render` draws nothing and
+`pixels` returns `null` until it comes back; then the renderer makes its buffers again and calls `onRestored`.
 
 ## Tests
 
