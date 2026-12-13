@@ -1173,3 +1173,58 @@ Les repères sont dessinés par le WebGL, à la suite de l'encre (`packages/rend
 
 **Vérifié** : 16 tests de plus dans Chromium (26 en tout) : la géométrie (des bords entiers et `k` pixels d'épaisseur à 100, 125, 150, 200 et 300 %, un quart de tour, les pointillés, un côté lointain ramené près de l'écran, un cadre tourné, les poignées des trois touches) ; à l'écran, le cadre net à 100 % et à 150 % (pixels bleus purs, voisins blancs), le rectangle des deux sens, le halo des poignées, le pinceau et la pastille transparente, l'aperçu à trou, la bande d'un fond présente à l'écran et absente des pixels du seau, une page vide image après image, la perte et le retour du contexte, l'erreur sans WebGL 2. Cinq pannes provoquées sont toutes détectées : une épaisseur non arrondie, des bords non alignés, pas de `preventDefault`, des repères sans numéro, pas d'effacement avant la copie. **Navigateur** : douze états (cadre, poignées de `R`, `S`, `F`, sélection tournée, rectangle des deux sens, pinceau, fond hachuré, aperçu du trait et du seau, cadre d'un groupe) capturés avec Fabric avant son retrait, puis avec le WebGL : mêmes formes, mêmes places ; les seules différences sont les bouts des pointillés et l'adoucissement des poignées. À 150 % (`devicePixelRatio` forcé), le cadre et le rectangle ont des lignes de 2 pixels d'un bleu pur. Perte du contexte dans la page : elle redessine seule, l'image est la même, le seau marche ensuite. Le message sans WebGL 2 regardé dans un onglet. Aucune erreur dans la console.
 
+## Le rendu en WebGL, étape W3 (la vitesse) : décisions (2026-12-13)
+
+**La mesure de départ** : un dessin de test de 1 000 traits, 81 000 points, épaisseur médiane 15 px (de 1,7 à 128), gardé dans le navigateur du panneau sous la clé `big`. Avec la RTX 3060 de Sébastien, une image prend 32 à 44 ms, soit environ 25 images par seconde ; 60 images par seconde demandent moins de 16 ms.
+- **Le processeur** : 19 ms par image, dont 13,6 ms pour envoyer les triangles à la carte : 7,2 millions de sommets, 57 Mo à chaque image, en 5 092 appels. Choisir les sections ne prend que 1,4 ms.
+- **La carte** : 44 ms avec 8 sous-points, 24 ms avec 4, 20 ms sans. La différence vient du nombre de triangles et de leurs recouvrements, car chaque capsule refait ses deux bouts ronds.
+- **Un changement de niveau** (un cran de `Maj` + molette) recalcule tous les triangles : 187 ms d'arrêt sur ce dessin, une saccade à chaque cran.
+
+Décisions de Sébastien :
+- **Les triangles restent dans la carte**, par section et par niveau : ils ne sont plus renvoyés à chaque image.
+- **Une géométrie plus légère** :
+  - un quadrilatère par segment, tangent aux deux disques ;
+  - un morceau de disque seulement du côté extérieur des virages, et les deux bouts ronds ;
+  - soit 0,83 million de sommets au lieu de 7,2 (9 fois moins), pour la même forme.
+  
+  On réécrit `strokePolygons` dans le moteur ; B2 bordera ses zones avec ces mêmes polygones.
+- **La tolérance des cordes passe de 1/16 à 1/8 px** (29 % de sommets en moins), à vérifier sur des captures.
+- **Plus de saccade au zoom** :
+  - en zoomant, on garde les triangles du niveau d'avant (cordes à 1/4 px au lieu de 1/8), et on recalcule par petits morceaux, quelques millisecondes par image ;
+  - en dézoomant, on réutilise un niveau plus fin déjà calculé.
+- **Toujours 8 sous-points**, même en mouvement : on y reviendra si un gros dessin rame.
+- **Le panneau `H`** affiche le temps moyen d'une image (processeur et carte) et le nombre de triangles.
+
+## Le rendu en WebGL, étape W3 : la vitesse (2026-12-13)
+
+Fait. Les mesures avant et après sont prises dans les mêmes conditions : le dessin `big`, la RTX 3060 de Sébastien, le panneau Browser affiché, 777 × 889 pixels, 8 sous-points.
+
+| | avant W3 | après W3 |
+|---|---|---|
+| une image (le dessin fixe) | 17,1 ms, dont 16,9 de processeur | 6,0 ms, la cadence de l'écran (processeur 2,7 ms, carte 2 à 6 ms) |
+| sommets dessinés | 7,2 millions, renvoyés à chaque image | 1,03 million, envoyés une fois |
+| appels de dessin | 5 092 | 904 |
+| 10 crans de zoom avant, à froid : le pire rendu | 379 ms (médiane 128) | 16 ms (médiane 7,5) |
+| 10 crans de zoom arrière : le pire rendu | 22,8 ms | 9,2 ms |
+| premier rendu du dessin | — | 100 ms |
+
+- **La géométrie** (`strokePolygons`, `packages/engine/src/tessellate.ts`) :
+  - un quadrilatère par segment, entre les tangentes extérieures des deux disques ;
+  - en chaque point, ce que les deux corps voisins laissent du disque : le polygone inscrit par leurs quatre points de tangence et par les cordes des arcs que personne ne couvre (0, 1 ou 2 arcs, intersection de deux arcs) ; rien sur un trait droit d'épaisseur constante ;
+  - aux bouts, l'arc fermé par la corde du corps.
+  
+  Les pièces voisines partagent exactement les mêmes sommets là où elles se touchent : aucun sous-point ne passe entre elles. La forme est l'union des capsules, comme avant. Les tests vérifient sur des traits de toutes sortes (zigzag, demi-tour, renflement, disque avalé, points confondus) que chaque pièce est convexe et dans l'encre, et que l'encre est couverte à la tolérance près ; à l'écran, qu'aucun pixel à plus d'un pixel du bord n'est autre que noir pur.
+- **La tolérance passe à 1/8 px.** À vue égale, sur le dessin de référence, 79 pixels changent sur 690 000, d'un sous-point sur 8 au plus (32 sur 255). Sur le huit vu de près, c'est 63 pixels. Les deux autres vues sont identiques.
+- **Les triangles restent dans la carte** (`meshes.ts`) : un maillage par section et par niveau, dessiné sans rien renvoyer.
+  - Un maillage qui n'a pas servi depuis 600 images (environ 10 s de dessin) est libéré ; ses triangles restent en mémoire, prêts à repartir.
+  - Un maillage qui n'a servi qu'à l'image où il est né est libéré dès la suivante. C'est le cas du trait en cours de tracé, refait à chaque mouvement : 7 maillages au plus pendant un tracé, au lieu de 128.
+  - Après une perte de la carte, les triangles sont renvoyés sans rien recalculer.
+- **Ajouts en route**, trouvés par la mesure :
+  - **Les dégradés en un appel.** Les pièces d'un trait dont l'encre change (`pieces.ts`) font un seul maillage par section, chaque sommet portant sa peinture : 4 100 appels de dessin en moins sur `big`, pour 40 traits en dégradé.
+  - **Le mélange des couleurs seulement pour l'encre translucide.** Une encre opaque couvre entièrement chaque sous-point qu'elle touche : ne pas mélanger rend la carte environ trois fois plus rapide là où l'encre se recouvre (28 fois la surface de l'écran sur `big`).
+- **Plus de saccade au zoom.** Une section dont le niveau n'est pas encore fait est dessinée avec le niveau voisin le plus proche : jusqu'à 2 niveaux plus grossier, jusqu'à 3 plus fin ; à égalité, le plus fin. Après chaque image, `render` fait les bons niveaux pendant 4 ms (`refine`), et `busy` demande une autre image à la boucle de zveceditor. Les pixels du seau (`pixels`) sont toujours faits au bon niveau.
+- **Le panneau `H`** a une ligne « image » : le temps du processeur et celui de la carte (moyennes sur 30 images, la carte par `EXT_disjoint_timer_query_webgl2`), les triangles, les appels, les sommets envoyés, les maillages gardés, et « refining » pendant le travail.
+- **Ce qui reste.**
+  - Tout au fond d'un zoom, un trait en dégradé très large peut coûter une dizaine de millisecondes à recalculer d'un coup, ses pièces étant encore des capsules.
+  - Pendant le zoom, une image de l'appli est montée à 33 ms alors que tous les rendus restaient sous 16 ms. C'est peut-être l'enregistrement automatique du gros dessin, mais ce n'est pas vérifié.
+

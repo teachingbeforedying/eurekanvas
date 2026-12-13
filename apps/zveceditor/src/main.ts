@@ -1,6 +1,6 @@
 import { type Drawing, type ScreenPoint, type Viewport, drawingFromJSON, drawingToJSON, log2Scale } from "@eurekanvas/engine";
 import { colorName, describeInk } from "./ink";
-import { WebGL2Unavailable, WebGLRenderer } from "@eurekanvas/renderer-webgl";
+import { type RenderStats, WebGL2Unavailable, WebGLRenderer } from "@eurekanvas/renderer-webgl";
 import { buttonChanges, describePen, drawingFileName, nextPen, parseStoredBrushWidth, parseStoredBucket, parseStoredInk, parseStoredPen, parseStoredTint, stepPen } from "./controls";
 import { Editor, type FillReport, type InkKey, type Modifiers, type Pen, type SelectionReport } from "./editor";
 import { keepUnreadable, loadAutosave, saveAutosave } from "./storage";
@@ -329,7 +329,7 @@ function invalidate(): void {
     renderer.render(scene);
     updateCursor();
     if (!hud!.hidden) updateHud();
-    if (gliding) invalidate();
+    if (gliding || renderer.busy) invalidate(); // the ink of some sections is still being made at their level
     else if (glided) changed(); // the view where the glide ended, saved
   });
 }
@@ -342,12 +342,20 @@ function updateCursor(): void {
   canvas!.style.cursor = editor.isCarrying ? "grabbing" : over ? "pointer" : "";
 }
 
+/** How fast the last images were drawn: by the processor and the graphics card, and how much. */
+function describeSpeed(speed: RenderStats, busy: boolean): string {
+  const gpu = speed.gpu === null ? "graphics card: cannot tell" : `graphics card ${speed.gpu.toFixed(1)} ms`;
+  const thousands = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : `${n}`);
+  return `image: processor ${speed.cpu.toFixed(1)} ms · ${gpu} (average of 30) · ${thousands(Math.round(speed.triangles))} triangles in ${speed.draws} draws · ${thousands(speed.uploaded)} vertices sent · ${speed.meshes} meshes kept${busy ? " · refining" : ""}`;
+}
+
 function updateHud(): void {
   const { camera } = editor;
   const stats = editor.stats;
   hud!.textContent = [
     `zoom 2^${log2Scale(camera).toFixed(2)}   (level ${camera.zLevel}, factor ${camera.factor.toFixed(3)})   angle ${Number(camera.angle.toFixed(2))}°${camera.mirror ? "   mirrored" : ""}`,
     `objects ${editor.items.length} · selected ${editor.selection.size} · strokes ${stats.strokes} · sections ${stats.sections} · points ${stats.points} · drawn sections ${renderer.drawnSections} · ${renderer.samples} samples a pixel`,
+    describeSpeed(renderer.stats, renderer.busy),
     describePen(editor.pen, editor.ropeNow),
     `brush: ${Number(editor.brushWidth.toFixed(1))} px   (hold ² and B, turn the wheel; tap S while drawing: for this stroke only)`,
     `brush ink: ${describeInk(editor.ink)}   ink: ${describeInk(editor.generalInk)}   page: ${colorName(editor.background)}`,

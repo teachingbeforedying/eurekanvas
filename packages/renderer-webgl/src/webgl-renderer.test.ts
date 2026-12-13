@@ -19,9 +19,10 @@ import {
   withInk,
   withPointInks,
   withTransform,
+  zoomAt,
 } from "@eurekanvas/engine";
 import { afterEach, describe, expect, it } from "vitest";
-import { WEBGL_MAX_REACH_PIXELS, WebGLRenderer } from "./webgl-renderer";
+import { WEBGL_MAX_REACH_PIXELS, WebGLRenderer, type WebGLRendererOptions } from "./webgl-renderer";
 
 // With the default camera, world point (x, y) is at screen (100 + x, 60 + y).
 const viewport: Viewport = { width: 200, height: 120 };
@@ -51,12 +52,22 @@ afterEach(() => {
   for (const renderer of made.splice(0)) renderer.dispose();
 });
 
-function renderer(ratio = 1): WebGLRenderer {
+function renderer(ratio = 1, options: WebGLRendererOptions = {}): WebGLRenderer {
   const canvas = document.createElement("canvas");
   document.body.append(canvas);
-  const each = new WebGLRenderer(canvas, viewport, { devicePixelRatio: ratio });
+  const each = new WebGLRenderer(canvas, viewport, { devicePixelRatio: ratio, ...options });
   made.push(each);
   return each;
+}
+
+/** What the canvas of a renderer shows, as 4 bytes a pixel, row after row from the top (read right after `render`). */
+function screen(each: WebGLRenderer): Uint8ClampedArray {
+  const canvas = (each as unknown as { canvas: HTMLCanvasElement }).canvas;
+  const out = document.createElement("canvas");
+  [out.width, out.height] = [canvas.width, canvas.height];
+  const context = out.getContext("2d") as CanvasRenderingContext2D;
+  context.drawImage(canvas, 0, 0);
+  return context.getImageData(0, 0, out.width, out.height).data;
 }
 
 /** The pixels of a scene, and the colour at a point of the screen (in CSS pixels, the pixel whose corner it is). */
@@ -209,5 +220,122 @@ describe("WebGLRenderer", () => {
     const { at } = pixelsOf(sceneOf([stroke([[-50, -50], [50, -50]], 6, RED)]));
     expectColour(at(100, 10), [255, 0, 0]);
     expectColour(at(100, 110), [255, 255, 255]);
+  });
+});
+
+describe("WebGLRenderer, keeping the ink on the graphics card", () => {
+  it("fills the ink without a hole, however it turns, swells or thins", () => {
+    // a zigzag, a turn back, and a point much wider than its neighbours
+    const points: [number, number, number][] = [[-85, -35, 8], [-60, 30, 14], [-35, -30, 20], [-10, 25, 6], [20, -20, 12], [-5, -15, 12], [40, 0, 5], [45, 2, 40], [55, 4, 5], [85, 30, 10]];
+    const recorder = new StrokeRecorder();
+    for (const [x, y, width] of points) recorder.addPoint(pt(x, y), 0, width);
+    const ink = withInk(recorder.stroke, BLACK);
+    expect(ink.sections.map((section) => section.points.length)).toEqual([points.length]);
+    const { image } = pixelsOf(sceneOf([ink]));
+    // how far a point of the screen is outside the ink, negative inside: the least, over the capsules, of the distance
+    // to the centre minus the radius of the discs in between, which is convex along each
+    const outside = (x: number, y: number): number => {
+      let best = Infinity;
+      for (let i = 0; i + 1 < points.length; i++) {
+        const [[ax, ay, aw], [bx, by, bw]] = [points[i] as [number, number, number], points[i + 1] as [number, number, number]];
+        const at = (t: number) => Math.hypot(x - 100 - ax - (bx - ax) * t, y - 60 - ay - (by - ay) * t) - (aw + (bw - aw) * t) / 2;
+        let [lo, hi] = [0, 1];
+        for (let k = 0; k < 40; k++) {
+          const [m1, m2] = [lo + (hi - lo) / 3, hi - (hi - lo) / 3];
+          if (at(m1) < at(m2)) hi = m2;
+          else lo = m1;
+        }
+        best = Math.min(best, at(0), at(1), at((lo + hi) / 2));
+      }
+      return best;
+    };
+    let [inside, around] = [0, 0];
+    for (let y = 0; y < image.height; y++) {
+      for (let x = 0; x < image.width; x++) {
+        const d = outside(x + 0.5, y + 0.5);
+        const i = (y * image.width + x) * 4;
+        const colour = [image.data[i] as number, image.data[i + 1] as number, image.data[i + 2] as number];
+        if (d < -1) {
+          inside++;
+          expect(colour, `${x}, ${y}`).toEqual([0, 0, 0]);
+        } else if (d > 1) {
+          around++;
+          expect(colour, `${x}, ${y}`).toEqual([255, 255, 255]);
+        }
+      }
+    }
+    expect(inside).toBeGreaterThan(2000);
+    expect(around).toBeGreaterThan(10000);
+  });
+
+  it("sends nothing to the graphics card for an image it has drawn before", () => {
+    const each = renderer();
+    const scene = sceneOf([stroke([[-50, 0], [50, 0]], 10), stroke([[-50, 20], [0, 30], [50, 20]], 6, RED)]);
+    each.render(scene);
+    expect(each.stats.uploaded).toBeGreaterThan(0);
+    const before = screen(each);
+    each.render(scene);
+    expect(each.stats).toMatchObject({ uploaded: 0, draws: 2, meshes: 2 });
+    expect(each.stats.triangles).toBeGreaterThan(0);
+    expect(each.stats.cpu).toBeGreaterThan(0);
+    expect(screen(each)).toEqual(before);
+  });
+
+  it("draws a zoomed section from the level it has while it makes its own, then as if it had always had it", () => {
+    const items = [stroke([[-40, -20], [0, 25], [40, -20]], 14, RED), stroke([[-30, 10], [30, 10]], 4)];
+    const zoomed = zoomAt(createCamera(), viewport, { x: 100, y: 60 }, 2);
+    const each = renderer();
+    each.render(sceneOf(items));
+    expect(each.busy).toBe(false);
+    each.render(sceneOf(items, {}, zoomed));
+    // drawn at once from the meshes of the level before, the right ones made after the image
+    expect(each.busy).toBe(true);
+    expect(each.stats).toMatchObject({ uploaded: 0, draws: 2 });
+    each.render(sceneOf(items, {}, zoomed));
+    expect(each.busy).toBe(false);
+    expect(each.stats.uploaded).toBeGreaterThan(0);
+    const fresh = renderer();
+    fresh.render(sceneOf(items, {}, zoomed));
+    expect(fresh.busy).toBe(false);
+    expect(screen(each)).toEqual(screen(fresh));
+    // the pixels of the drawing are made at the right level at once
+    const other = renderer();
+    other.render(sceneOf(items));
+    expect(other.pixels(sceneOf(items, {}, zoomed))?.data).toEqual(fresh.pixels(sceneOf(items, {}, zoomed))?.data);
+  });
+
+  it("takes off the graphics card the ink it has not drawn for a while, and puts it back when needed", () => {
+    const each = renderer(1, { meshLifetime: 3 });
+    const [kept, gone] = [stroke([[-50, 0], [50, 0]], 10), stroke([[-50, 30], [50, 30]], 10, RED)];
+    each.render(sceneOf([kept, gone]));
+    const before = screen(each);
+    expect(each.stats.meshes).toBe(2);
+    for (let k = 0; k < 6; k++) {
+      each.render(sceneOf([kept]));
+      expect(each.stats.uploaded).toBe(0); // the ink drawn every image stays
+    }
+    expect(each.stats.meshes).toBe(1);
+    each.render(sceneOf([kept, gone]));
+    expect(each.stats.meshes).toBe(2);
+    expect(each.stats.uploaded).toBeGreaterThan(0);
+    expect(screen(each)).toEqual(before);
+  });
+
+  it("does not keep on the graphics card the ink of a stroke being drawn, made again at each move", () => {
+    const each = renderer();
+    const still = stroke([[-50, 30], [50, 30]], 10, RED);
+    const xs: (readonly [number, number])[] = [[-60, 0]];
+    for (let k = 1; k <= 20; k++) {
+      xs.push([-60 + 5 * k, 10 * Math.sin(k / 3)]);
+      each.render(sceneOf([still, stroke(xs, 8)]));
+      expect(each.stats.meshes).toBeLessThanOrEqual(3);
+    }
+    // a stroke that stays is kept
+    each.render(sceneOf([still, stroke(xs, 8)]));
+    const growing = stroke(xs, 8);
+    each.render(sceneOf([still, growing]));
+    each.render(sceneOf([still, growing]));
+    each.render(sceneOf([still, growing]));
+    expect(each.stats).toMatchObject({ meshes: 2, uploaded: 0 });
   });
 });

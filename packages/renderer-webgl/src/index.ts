@@ -1,2 +1,2 @@
 export { WebGL2Unavailable } from "./gl";
-export { WEBGL_MAX_REACH_PIXELS, type Pixels, WebGLRenderer, type WebGLRendererOptions } from "./webgl-renderer";
+export { type Pixels, type RenderStats, WEBGL_MAX_REACH_PIXELS, WebGLRenderer, type WebGLRendererOptions } from "./webgl-renderer";

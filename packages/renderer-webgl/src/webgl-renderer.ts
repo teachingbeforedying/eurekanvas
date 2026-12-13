@@ -14,8 +14,9 @@ import {
   selectDrawableSections,
   strokePolygons,
 } from "@eurekanvas/engine";
-import { type Paint, Painter, type Rgba, fanTriangles } from "./gl";
+import { type Mesh, type Paint, Painter, type PainterCounts, type Rgba, fanTriangles, paintedTriangles } from "./gl";
 import { type MarkColors, marksOf } from "./marks";
+import { type Kept, Levels, MeshCache, kept } from "./meshes";
 import { type InkGradient, type Piece, nearPieces, polygonsOf, screenPieces } from "./pieces";
 
 export interface WebGLRendererOptions {
@@ -32,7 +33,37 @@ export interface WebGLRendererOptions {
    * scene should be rendered again. Until then, `render` draws nothing and `pixels` has none.
    */
   readonly onRestored?: () => void;
+  /** Milliseconds `render` may spend, after an image, making the ink of the sections drawn at a near level. Default: 4. */
+  readonly refineBudget?: number;
+  /** Frames after which ink not drawn is taken off the graphics card. Default: 600 (about 10 seconds of drawing). */
+  readonly meshLifetime?: number;
 }
+
+/** How fast the renderer is, measured as it draws (`WebGLRenderer.stats`). */
+export interface RenderStats {
+  /** Milliseconds of the processor for an image, on average over the last 30 rendered. */
+  readonly cpu: number;
+  /** Milliseconds of the graphics card for an image, on average over the last 30 it measured; `null` if it cannot tell. */
+  readonly gpu: number | null;
+  /** Calls to draw triangles, in the last image. */
+  readonly draws: number;
+  /** Triangles drawn in the last image. */
+  readonly triangles: number;
+  /** Vertices sent to the graphics card for the last image. */
+  readonly uploaded: number;
+  /** Meshes kept on the graphics card. */
+  readonly meshes: number;
+}
+
+/** How many images the averages of `RenderStats` are taken on. */
+const AVERAGED = 30;
+
+/**
+ * How many levels below (coarser) or above (finer) the one of a section its ink may be taken from, while its own is
+ * made (see `WebGLRenderer.refine`).
+ */
+const COARSER = 2;
+const FINER = 3;
 
 /**
  * How far, in pixels, a section may reach from the point it is placed on and still be given to the graphics card in
@@ -42,7 +73,7 @@ export interface WebGLRendererOptions {
 export const WEBGL_MAX_REACH_PIXELS = 2 ** 20;
 
 /** How far, in pixels, the chords that replace the round ends of the ink may be from them. */
-const TOLERANCE = 1 / 16;
+const TOLERANCE = 1 / 8;
 
 /** A raster of the drawing: 4 bytes a pixel (red, green, blue, alpha), row after row from the top. */
 export interface Pixels {
@@ -137,11 +168,15 @@ function boxTriangles(polygons: readonly (readonly PolygonCorner[])[]): Float32A
  *
  * The ink of a section is cut into convex polygons (`strokePolygons` in the engine), in the section's own units, kept
  * with the section for each level of precision (a power of two of its scale), and placed on the screen by a matrix.
- * Each stroke is painted once per sample (see `Painter`): a translucent stroke does not get darker where its capsules
+ * Each stroke is painted once per sample (see `Painter`): a translucent stroke does not get darker where its pieces
  * overlap, and the pieces of a stroke whose ink changes along it are drawn from the last, so that each covers the ones
  * before. Insides (of filled strokes and of areas) are filled by the even-odd rule, each just before its stroke. The
  * selected ink gets a ring of the selection colour, under the first selected stroke. Then come the marks (see
  * `marks.ts`), in pixels of the screen.
+ *
+ * The triangles of a section are kept on the graphics card (see `MeshCache`), so that an image sends it almost
+ * nothing. When the view zooms, a section whose level is not made yet is drawn from a near one that is; `render` then
+ * makes the right ones a few milliseconds at a time, after the image (`refine`), and says so (`busy`).
  *
  * When the graphics card is lost, the renderer waits for it to come back, then makes its buffers again: what it keeps
  * of the drawing is in the memory of the processor.
@@ -160,16 +195,30 @@ export class WebGLRenderer implements Renderer {
     this.lost = true;
   };
   private readonly onBack = (): void => {
+    this.meshes.forget();
     this.painter = new Painter(this.canvas);
     this.lost = false;
     this.resize(this.viewport);
     this.onRestored?.();
   };
   private readonly onRestored: (() => void) | undefined;
+  private readonly refineBudget: number;
+  private readonly meshes: MeshCache;
   /** The triangles of the ink of a section, by level of precision. */
-  private readonly triangles = new WeakMap<Section, Map<number, Float32Array>>();
-  /** The pieces of a section whose ink changes along it, by the inks of its points, then by level of precision. */
-  private readonly pieces = new WeakMap<readonly Ink[], WeakMap<Section, Map<number, readonly { readonly triangles: Float32Array; readonly paint: Paint }[]>>>();
+  private readonly inks = new Levels<Section, Kept>();
+  /**
+   * The pieces of a section whose ink changes along it, painted, by the inks of its points (which say whether they are
+   * all opaque), then by level of precision.
+   */
+  private readonly pieces = new WeakMap<readonly Ink[], Levels<Section, Kept>>();
+  /** Whether the image being drawn must have every section at its own level (`pixels`). */
+  private exact = false;
+  /** What to make for the sections of the last image drawn at a near level, each a function. */
+  private jobs: (() => void)[] = [];
+  private substituted = false;
+  private readonly cpuTimes: number[] = [];
+  private readonly gpuTimes: number[] = [];
+  private counts: PainterCounts = { draws: 0, triangles: 0, uploaded: 0 };
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -182,6 +231,9 @@ export class WebGLRenderer implements Renderer {
     this.maxLevelGap = options.maxLevelGap;
     this.ratio = options.devicePixelRatio;
     this.onRestored = options.onRestored;
+    this.refineBudget = options.refineBudget ?? 4;
+    const lifetime = options.meshLifetime ?? 600;
+    this.meshes = new MeshCache(lifetime, Math.max(1, Math.min(60, lifetime)));
     this.viewport = viewport;
     this.resize(viewport);
     canvas.addEventListener("webglcontextlost", this.onLost);
@@ -203,6 +255,34 @@ export class WebGLRenderer implements Renderer {
     return this.drawn;
   }
 
+  /**
+   * Whether the last image drew sections at a level near theirs, while theirs is made: another `render` will draw
+   * them better (and the image after that, if they could not all be made in time).
+   */
+  get busy(): boolean {
+    return this.substituted && !this.lost;
+  }
+
+  get stats(): RenderStats {
+    const average = (times: readonly number[]): number => times.reduce((sum, t) => sum + t, 0) / Math.max(1, times.length);
+    const gpu = this.painter.timed && this.gpuTimes.length > 0 ? average(this.gpuTimes) : null;
+    return { cpu: average(this.cpuTimes), gpu, ...this.counts, meshes: this.meshes.size };
+  }
+
+  /**
+   * Makes the ink of the sections the last image drew at a near level, at their own, for up to `budget` milliseconds
+   * (at least one section). `render` calls it after each image.
+   */
+  refine(budget = this.refineBudget): void {
+    const start = performance.now();
+    let job = this.jobs.shift();
+    while (job !== undefined) {
+      job();
+      if (performance.now() - start >= budget) break;
+      job = this.jobs.shift();
+    }
+  }
+
   resize(viewport: Viewport): void {
     this.viewport = viewport;
     const ratio = this.pixelRatio;
@@ -213,8 +293,21 @@ export class WebGLRenderer implements Renderer {
 
   render(scene: Scene): void {
     if (this.lost) return;
+    const start = performance.now();
+    const painter = this.painter;
+    painter.startTimer();
     this.draw(scene, true);
-    this.painter.show();
+    painter.show();
+    painter.stopTimer();
+    this.counts = painter.counts;
+    this.substituted = this.jobs.length > 0;
+    this.refine();
+    const keep = (times: number[], time: number): void => {
+      times.push(time);
+      if (times.length > AVERAGED) times.shift();
+    };
+    keep(this.cpuTimes, performance.now() - start);
+    for (const time of painter.timings()) keep(this.gpuTimes, time);
   }
 
   /**
@@ -225,7 +318,12 @@ export class WebGLRenderer implements Renderer {
   pixels(scene: Scene): Pixels | null {
     if (this.lost) return null;
     const { camera, viewport, sections, strokes, background } = scene;
-    this.draw({ camera, viewport, sections, strokes, ...(background === undefined ? {} : { background }) }, false);
+    this.exact = true;
+    try {
+      this.draw({ camera, viewport, sections, strokes, ...(background === undefined ? {} : { background }) }, false);
+    } finally {
+      this.exact = false;
+    }
     const { width, height } = this.painter.size;
     return { width, height, data: this.painter.read(), scale: viewport.width / width };
   }
@@ -233,7 +331,9 @@ export class WebGLRenderer implements Renderer {
   dispose(): void {
     this.canvas.removeEventListener("webglcontextlost", this.onLost);
     this.canvas.removeEventListener("webglcontextrestored", this.onBack);
-    if (!this.lost) this.painter.dispose();
+    if (this.lost) return;
+    this.meshes.dispose(this.painter);
+    this.painter.dispose();
   }
 
   /** From coordinates placed by `projection` (the screen's without one) to those of the buffer. */
@@ -247,21 +347,34 @@ export class WebGLRenderer implements Renderer {
     return new Float32Array([a * sx, b * sy, 0, 0, c * sx, d * sy, 0, 0, 0, 0, 1, 0, origin.x * sx - 1, origin.y * sy + 1, 0, 1]);
   }
 
-  /** The ink of a drawable section as triangles, in its units or, cut to the screen, in those of the screen. */
-  private inkOf({ placed, projection, outline }: DrawableSection): Float32Array {
+  /**
+   * What is made for `key` at `level`, or while it is not, what is made at a near level, with a job to make it (unless
+   * the image must be exact); made now when nothing near is.
+   */
+  private atLevel<K extends object, V>(levels: Levels<K, V>, key: K, level: number, make: () => V): V {
+    const known = levels.get(key, level);
+    if (known !== undefined) return known;
+    if (!this.exact) {
+      const near = levels.near(key, level, COARSER, FINER);
+      if (near !== undefined) {
+        this.jobs.push(() => {
+          if (levels.get(key, level) === undefined) levels.set(key, level, make());
+        });
+        return near;
+      }
+    }
+    const made = make();
+    levels.set(key, level, made);
+    return made;
+  }
+
+  /** The ink of a drawable section as triangles, kept on the card in its units, or cut to the screen in its units. */
+  private inkOf({ placed, projection, outline }: DrawableSection): Float32Array | Mesh {
     if (projection === null) return fanTriangles(polygonsOf(outline ?? []));
+    const { points } = placed.section;
     const level = levelOf(projection.scale);
-    let known = this.triangles.get(placed.section);
-    if (known === undefined) {
-      known = new Map();
-      this.triangles.set(placed.section, known);
-    }
-    let triangles = known.get(level);
-    if (triangles === undefined) {
-      triangles = fanTriangles(strokePolygons(placed.section.points, TOLERANCE / 2 ** level));
-      known.set(level, triangles);
-    }
-    return triangles;
+    const made = this.atLevel(this.inks, placed.section, level, () => kept(fanTriangles(strokePolygons(points, TOLERANCE / 2 ** level))));
+    return this.meshes.meshOf(this.painter, made);
   }
 
   /** The ink of a drawable section widened by the ring, as triangles in the same coordinates as `inkOf`. */
@@ -271,29 +384,34 @@ export class WebGLRenderer implements Renderer {
     return fanTriangles(strokePolygons(placed.section.points.map((p) => ({ ...p, width: p.width + extra })), TOLERANCE / projection.scale));
   }
 
-  /** The pieces of a drawable section whose ink changes along it, as triangles with their paint. */
-  private piecesOf(drawable: DrawableSection, scene: Scene): readonly { readonly triangles: Float32Array; readonly paint: Paint }[] {
+  /**
+   * Paints the pieces of a drawable section whose ink changes along it, from the last, each covering the ones before:
+   * kept on the card at once, each vertex with its paint, or cut to the screen one by one.
+   */
+  private drawPieces(drawable: DrawableSection, scene: Scene, id: number): void {
     const { placed, projection } = drawable;
     const inks = placed.inks as readonly Ink[];
-    const asTriangles = (pieces: readonly Piece[]) => pieces.map(({ polygons, paint }) => ({ triangles: fanTriangles(polygons), paint: paintOf(paint) }));
-    if (projection === null) return asTriangles(screenPieces(placed, scene.camera, scene.viewport));
+    if (projection === null) {
+      const pieces = screenPieces(placed, scene.camera, scene.viewport);
+      for (let k = pieces.length - 1; k >= 0; k--) {
+        const { polygons, paint } = pieces[k] as Piece;
+        this.painter.fill(fanTriangles(polygons), paintOf(paint), id);
+      }
+      return;
+    }
     const level = levelOf(projection.scale);
-    let bySection = this.pieces.get(inks);
-    if (bySection === undefined) {
-      bySection = new WeakMap();
-      this.pieces.set(inks, bySection);
+    let levels = this.pieces.get(inks);
+    if (levels === undefined) {
+      levels = new Levels();
+      this.pieces.set(inks, levels);
     }
-    let byLevel = bySection.get(placed.section);
-    if (byLevel === undefined) {
-      byLevel = new Map();
-      bySection.set(placed.section, byLevel);
-    }
-    let known = byLevel.get(level);
-    if (known === undefined) {
-      known = asTriangles(nearPieces(placed.section.points, inks, TOLERANCE / 2 ** level));
-      byLevel.set(level, known);
-    }
-    return known;
+    const { points } = placed.section;
+    const make = (): Kept => {
+      const pieces = nearPieces(points, inks, TOLERANCE / 2 ** level).reverse();
+      return kept(paintedTriangles(pieces.map(({ polygons, paint }) => ({ triangles: fanTriangles(polygons), paint: paintOf(paint) }))), true);
+    };
+    const opaque = inks.every((ink) => ink.color !== "transparent" && ink.opacity >= 1);
+    this.painter.fillPainted(this.meshes.meshOf(this.painter, this.atLevel(levels, placed.section, level, make)), id, opaque);
   }
 
   /** From pixels of the screen, from its top left corner, to the coordinates of the buffer. */
@@ -306,6 +424,8 @@ export class WebGLRenderer implements Renderer {
   private draw(scene: Scene, marks: boolean): void {
     const painter = this.painter;
     painter.begin(rgbaOf({ color: scene.background ?? DEFAULT_BACKGROUND, opacity: 1 }));
+    this.meshes.nextFrame(painter);
+    this.jobs = [];
     const options = { maxReachPixels: WEBGL_MAX_REACH_PIXELS, ...(this.maxLevelGap === undefined ? {} : { maxLevelGap: this.maxLevelGap }) };
     const drawable = selectDrawableSections(scene.sections, scene.camera, scene.viewport, options);
     const fills = selectDrawableFills(scene.sections, scene.camera, scene.viewport, WEBGL_MAX_REACH_PIXELS);
@@ -352,11 +472,7 @@ export class WebGLRenderer implements Renderer {
         const id = painter.newId();
         for (const each of [...run].reverse()) {
           painter.setMatrix(this.matrixOf(each.projection));
-          const pieces = this.piecesOf(each, scene);
-          for (let k = pieces.length - 1; k >= 0; k--) {
-            const { triangles, paint } = pieces[k] as { readonly triangles: Float32Array; readonly paint: Paint };
-            painter.fill(triangles, paint, id);
-          }
+          this.drawPieces(each, scene, id);
         }
         continue;
       }
